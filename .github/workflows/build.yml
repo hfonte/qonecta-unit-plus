@@ -37,7 +37,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: ./gradlew :app:assembleGithubRelease --stacktrace
+        run: chmod +x gradlew && ./gradlew :app:assembleGithubRelease --stacktrace
 
       - name: Sign APK
         run: |
