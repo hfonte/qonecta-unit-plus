@@ -399,9 +399,9 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean(KEY_EXTENDED_MODE, true)
         set(value) { prefs.edit().putBoolean(KEY_EXTENDED_MODE, value).apply() }
 
-    /** Experimental Leapmotor C10/B10/B05 car mic test (AudioSource.VOICE_COMMUNICATION = 7). OFF by default. */
+    /** Experimental Leapmotor C10/B10/B05 car mic test (AudioSource.VOICE_COMMUNICATION = 7). ON by default. */
     var experimentalCarMicEnabled: Boolean
-        get() = prefs.getBoolean(KEY_EXPERIMENTAL_CAR_MIC, false)
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_CAR_MIC, true)
         set(value) { prefs.edit().putBoolean(KEY_EXPERIMENTAL_CAR_MIC, value).apply() }
 
     // Ancho del panel en % de la pantalla: 30, acotado entre 20 y 40 (ExtendedLayout). Sin interfaz en la v1.
@@ -462,6 +462,18 @@ class Settings(private val context: Context) {
             com.headqlink.unit.extended.plus.PlusTvView.TDTCHANNELS_TV_JSON,
         ) ?: com.headqlink.unit.extended.plus.PlusTvView.TDTCHANNELS_TV_JSON
         set(value) { prefs.edit().putString("qu-plus-iptv-url", value.trim()).apply() }
+
+    var xtreamPanelUrl: String
+        get() = prefs.getString("qu-plus-xtream-panel-url", "") ?: ""
+        set(value) { prefs.edit().putString("qu-plus-xtream-panel-url", value.trim()).apply() }
+
+    var xtreamUsername: String
+        get() = prefs.getString("qu-plus-xtream-username", "") ?: ""
+        set(value) { prefs.edit().putString("qu-plus-xtream-username", value.trim()).apply() }
+
+    var xtreamPassword: String
+        get() = prefs.getString("qu-plus-xtream-password", "") ?: ""
+        set(value) { prefs.edit().putString("qu-plus-xtream-password", value.trim()).apply() }
 
     var radioFavoritesJson: String
         get() = prefs.getString("qu-plus-radio-favs", "[]") ?: "[]"

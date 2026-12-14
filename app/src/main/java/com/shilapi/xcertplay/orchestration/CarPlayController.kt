@@ -30,6 +30,10 @@ import com.shilapi.xcertplay.airplay.AirPlaySessionListener
 import com.shilapi.xcertplay.airplay.PairingStore
 import com.shilapi.xcertplay.hud.BydNavigationOutputs
 import com.shilapi.xcertplay.iap2.session.Iap2Session
+import com.shilapi.xcertplay.iap2.wire.Iap2Frame
+import com.shilapi.xcertplay.iap2.wire.Iap2ParameterList
+import com.shilapi.xcertplay.iap2.wire.Iap2WireCodec
+import com.headqlink.unit.extended.plus.PlusNowPlayingBus
 import com.shilapi.xcertplay.mfi.Iap2MfiAuthenticationClient
 import com.shilapi.xcertplay.mfi.MfiAuthenticationClient
 import com.shilapi.xcertplay.mfi.RemoteMfiAuthenticationClient
@@ -490,6 +494,20 @@ class CarPlayController(
     // HUD (SOME/IP) and cluster (AMap broadcast) keep separate state so one failing cannot stall the other.
     private fun onRouteFrame(frame: com.shilapi.xcertplay.iap2.wire.Iap2Frame) {
         BydNavigationOutputs.onFrame(frame)
+        if (frame.messageId == 0x5001) {
+            handleNowPlayingUpdate(frame.body())
+        }
+    }
+
+    private fun handleNowPlayingUpdate(params: Iap2ParameterList) {
+        runCatching {
+            val title = params.first(0)?.payload?.let { Iap2WireCodec.readString(it) } ?: ""
+            val artist = params.first(1)?.payload?.let { Iap2WireCodec.readString(it) } ?: ""
+            val album = params.first(2)?.payload?.let { Iap2WireCodec.readString(it) } ?: ""
+            if (title.isNotBlank() || artist.isNotBlank()) {
+                PlusNowPlayingBus.updateMetadata(title, artist, album, 0, null)
+            }
+        }
     }
 
     private fun startMfi() {

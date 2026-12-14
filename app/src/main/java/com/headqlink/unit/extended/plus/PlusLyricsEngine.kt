@@ -1,6 +1,6 @@
 package com.headqlink.unit.extended.plus
 
-import com.headqlink.unit.extended.EvRouteEngine
+import com.headqlink.unit.bridgehost.UnitHttpBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -180,7 +180,7 @@ object PlusLyricsEngine {
                 if (album.isNotBlank()) append("&album_name=").append(enc(album))
                 if (durationSec > 0) append("&duration=").append(durationSec)
             }
-            val raw = EvRouteEngine.httpGet(url)
+            val raw = UnitHttpBridge.get(url)
             if (raw != null) {
                 val res = fromJson(runCatching { JSONObject(raw) }.getOrNull())
                 if (res.found) {
@@ -196,7 +196,7 @@ object PlusLyricsEngine {
         } else {
             "${API_BASE}search?q=${enc(cleanT)}"
         }
-        val searchRaw = EvRouteEngine.httpGet(qUrl)
+        val searchRaw = UnitHttpBridge.get(qUrl)
         val res = if (searchRaw != null) pickBest(searchRaw, durationSec) else Result()
         if (res.found) {
             synchronized(cache) { cache[key] = res }
@@ -210,7 +210,7 @@ object PlusLyricsEngine {
         if (q.isEmpty()) return Result()
         val key = "q|${q.lowercase()}"
         synchronized(cache) { cache[key]?.let { return it } }
-        val raw = EvRouteEngine.httpGet("${API_BASE}search?q=${enc(q)}") ?: return Result()
+        val raw = UnitHttpBridge.get("${API_BASE}search?q=${enc(q)}") ?: return Result()
         val res = pickBest(raw, 0)
         if (res.found) {
             synchronized(cache) { cache[key] = res }

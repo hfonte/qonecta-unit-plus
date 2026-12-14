@@ -58,6 +58,10 @@
     <string name="qy_tv_url_help">M3U/M3U8 or JSON list URL. Default: TDTChannels Spain (%1$s).</string>
     <string name="qy_tv_using_file">📄 Using the file: </string>
     <string name="qy_tv_open_usb">📂 Open a file from the USB stick…</string>
+    <string name="qy_tv_search_hint">Buscar canales…</string>
+    <string name="qy_tv_xtream_missing">Faltan datos de Xtream Codes</string>
+    <string name="qy_tv_loading_xtream">Cargando Xtream Codes…</string>
+    <string name="qy_tv_xtream_failed">No se pudieron cargar canales Xtream Codes</string>
     <string name="qy_g2048_status">⚡ 2048 EV · Points: %1$s · Best: %2$s · Swipe in any direction</string>
     <string name="qy_mem_start">🧠 C10 memory · Find the 8 EV pairs · Moves: 0</string>
     <string name="qy_mem_done">🏆 Done in %1$s moves!</string>

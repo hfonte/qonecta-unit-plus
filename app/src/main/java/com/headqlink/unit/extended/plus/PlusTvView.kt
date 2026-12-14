@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -45,6 +46,7 @@ import com.headqlink.unit.extended.SafeLeapBatteryProbe
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.net.URLEncoder
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import com.headqlink.unit.extended.PanelLook
@@ -187,7 +189,10 @@ class PlusTvView(
         topBar.addView(catScroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = u(10) })
 
         val customBtn = pillBtn("＋ M3U / URL", accent = false) { showCustomListDialog() }
-        topBar.addView(customBtn)
+        topBar.addView(customBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = u(6) })
+
+        val xtreamBtn = pillBtn("📺 Xtream", accent = false) { showXtreamCodesDialog() }
+        topBar.addView(xtreamBtn)
         addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = u(8) })
 
         // Aviso discreto si el coche está en marcha
@@ -280,6 +285,38 @@ class PlusTvView(
             setScaledTextSize(sf, 13.5f)
         }
         channelListBox.addView(statusTv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = u(6) })
+
+        val searchInput = EditText(context).apply {
+            hint = context.getString(R.string.qy_tv_search_hint)
+            setTextColor(PanelFormat.TEXT)
+            setHintTextColor(PanelFormat.FAINT)
+            setScaledTextSize(sf, 15f)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(u(14), u(12), u(14), u(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(u(12).toFloat())
+                setColor(PanelFormat.BG)
+                setStroke(u(1).coerceAtLeast(1), PanelFormat.ACCENT)
+            }
+        }
+        searchInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val q = (s ?: "").toString().trim().lowercase()
+                shownChannels = if (q.isEmpty()) allChannels else allChannels.filter { it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }
+                adapter.notifyDataSetChanged()
+            }
+        })
+        channelListBox.addView(
+            searchInput,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = u(0)
+                bottomMargin = u(10)
+            },
+        )
 
         recycler = RecyclerView(context).apply {
             layoutManager = GridLayoutManager(context, 2)
@@ -857,7 +894,7 @@ class PlusTvView(
         for (ch in allChannels) {
             if (ch.category.isNotBlank()) cats.add(ch.category)
         }
-        for (cat in cats.take(9)) {
+        for (cat in cats.take(25)) {
             val label = if (cat == "ALL") context.getString(R.string.qu_plus_all) else cat
             val pill = pillBtn(label, accent = cat == activeCategory) {
                 applyFilter(cat)
@@ -877,6 +914,220 @@ class PlusTvView(
 
     private fun showCustomListDialog() {
         showCustomListUrlDialog(context, settings) { loadChannelsAsync() }
+    }
+
+    /** Abre el diálogo de credenciales Xtream Codes (panel URL, usuario, contraseña). */
+    private fun showXtreamCodesDialog() {
+        val sf = PanelScale.factor(context)
+        fun px(v: Int): Int = (v * sf).roundToInt()
+
+        val box = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(px(22), px(20), px(22), px(18))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(px(20).toFloat())
+                setColor(PanelFormat.SURFACE)
+                setStroke(px(1).coerceAtLeast(1), PanelFormat.OUTLINE)
+            }
+        }
+        box.addView(
+            TextView(context).apply {
+                text = "📺 Xtream Codes IPTV"
+                setTextColor(PanelFormat.TEXT)
+                setScaledTextSize(sf, 19f)
+                typeface = com.headqlink.unit.look.QFonts.create("sans-serif-medium", Typeface.BOLD)
+            },
+        )
+        box.addView(
+            TextView(context).apply {
+                text = "Panel URL (http://panel:port), usuario y contraseña del servidor Xtream Codes."
+                setTextColor(PanelFormat.MUTED)
+                setScaledTextSize(sf, 13.5f)
+            },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = px(6) },
+        )
+
+        val panelInput = EditText(context).apply {
+            hint = "http://panel.dominio.com:8080"
+            setText(settings.xtreamPanelUrl.ifBlank { "http://" })
+            setTextColor(PanelFormat.TEXT)
+            setHintTextColor(PanelFormat.FAINT)
+            setScaledTextSize(sf, 16f)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setPadding(px(14), px(12), px(14), px(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(px(12).toFloat())
+                setColor(PanelFormat.BG)
+                setStroke(px(1).coerceAtLeast(1), PanelFormat.ACCENT)
+            }
+        }
+        box.addView(panelInput, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = px(14); bottomMargin = px(8) })
+
+        val userInput = EditText(context).apply {
+            hint = "Usuario"
+            setText(settings.xtreamUsername)
+            setTextColor(PanelFormat.TEXT)
+            setHintTextColor(PanelFormat.FAINT)
+            setScaledTextSize(sf, 16f)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(px(14), px(12), px(14), px(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(px(12).toFloat())
+                setColor(PanelFormat.BG)
+                setStroke(px(1).coerceAtLeast(1), PanelFormat.ACCENT)
+            }
+        }
+        box.addView(userInput, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = px(0); bottomMargin = px(8) })
+
+        val passInput = EditText(context).apply {
+            hint = "Contraseña"
+            setText(settings.xtreamPassword)
+            setTextColor(PanelFormat.TEXT)
+            setHintTextColor(PanelFormat.FAINT)
+            setScaledTextSize(sf, 16f)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setPadding(px(14), px(12), px(14), px(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(px(12).toFloat())
+                setColor(PanelFormat.BG)
+                setStroke(px(1).coerceAtLeast(1), PanelFormat.ACCENT)
+            }
+        }
+        box.addView(passInput, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(10) })
+
+        var dlgRef: AlertDialog? = null
+        fun dialogBtn(label: String, primary: Boolean, onClick: () -> Unit): TextView =
+            TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(if (primary) PanelFormat.TAB_ACTIVE_TEXT else PanelFormat.TEXT)
+                setScaledTextSize(sf, 15f)
+                typeface = com.headqlink.unit.look.QFonts.create("sans-serif-medium", Typeface.BOLD)
+                setPadding(px(14), px(11), px(14), px(11))
+                isClickable = true
+                isFocusable = true
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = PanelLook.corner(px(12).toFloat())
+                    if (primary) setColor(PanelFormat.TAB_ACTIVE_BG)
+                    else {
+                        setColor(PanelFormat.SURFACE_HI)
+                        setStroke(px(1).coerceAtLeast(1), PanelFormat.OUTLINE)
+                    }
+                }
+                setOnClickListener { onClick() }
+            }
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btnRow.addView(dialogBtn("Cancelar", primary = false) { dlgRef?.dismiss() },
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
+        btnRow.addView(dialogBtn("Conectar", primary = true) {
+            val p = panelInput.text.toString().trim().removeSuffix("/")
+            val u = userInput.text.toString().trim()
+            val pw = passInput.text.toString().trim()
+            settings.xtreamPanelUrl = p
+            settings.xtreamUsername = u
+            settings.xtreamPassword = pw
+            if (p.isEmpty() || u.isEmpty() || pw.isEmpty()) {
+                statusTv.text = context.getString(R.string.qy_tv_xtream_missing)
+                return@dialogBtn
+            }
+            val m3uUrl = "$p/get.php?username=${URLEncoder.encode(u, "UTF-8")}&password=${URLEncoder.encode(pw, "UTF-8")}&type=m3u_plus&output=m3u8"
+            settings.iptvUrl = m3uUrl
+            dlgRef?.dismiss()
+            loadChannelsAsync()
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(btnRow)
+
+        val dlg = AlertDialog.Builder(context).setView(box).create()
+        dlgRef = dlg
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dlg.window?.clearFlags(
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+        )
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dlg.setOnShowListener {
+            panelInput.requestFocus()
+            panelInput.selectAll()
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.showSoftInput(panelInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+        dlg.show()
+    }
+
+    /** Obtiene la lista de canales en directo de un panel Xtream Codes mediante player_api.php. */
+    private fun fetchXtreamCodesLiveStreams() {
+        val panel = settings.xtreamPanelUrl.trim()
+        val user = settings.xtreamUsername.trim()
+        val pass = settings.xtreamPassword.trim()
+        if (panel.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+            statusTv.text = context.getString(R.string.qy_tv_xtream_missing)
+            return
+        }
+        statusTv.text = context.getString(R.string.qy_tv_loading_xtream)
+        val apiUrl = if (panel.endsWith("/")) panel + "player_api.php" else panel + "/player_api.php"
+        val fullUrl = "$apiUrl?username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}&action=get_live_streams"
+
+        ioExecutor.execute {
+            val raw = runCatching { UnitHttpBridge.get(fullUrl, timeoutMs = 15_000) }.getOrNull()
+            val channels: List<TvChannel> = if (raw != null) parseXtreamCodesLive(raw) else emptyList()
+            mainHandler.post {
+                if (destroyed) return@post
+                if (channels.isNotEmpty()) {
+                    allChannels = channels
+                    statusTv.text = context.getString(R.string.qy_tv_count, channels.size.toString(), "Xtream Codes", "")
+                    rebuildCategoryPills()
+                    applyFilter("ALL")
+                } else {
+                    statusTv.text = context.getString(R.string.qy_tv_xtream_failed)
+                    Toast.makeText(context, context.getString(R.string.qy_tv_xtream_failed), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** Parsea la respuesta JSON de `get_live_streams` de Xtream Codes en [TvChannel]. */
+    private fun parseXtreamCodesLive(raw: String): List<TvChannel> {
+        val out = ArrayList<TvChannel>()
+        return runCatching {
+            val parsed = JSONTokener(raw).nextValue()
+            val streams = when (parsed) {
+                is JSONObject -> {
+                    val js = parsed.optJSONArray("js")
+                    if (js != null) js else parsed.optJSONArray("streams") ?: parsed.optJSONArray("data") ?: return@runCatching emptyList()
+                }
+                is JSONArray -> parsed
+                else -> return@runCatching emptyList()
+            }
+            for (i in 0 until streams.length()) {
+                val obj = streams.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim().ifEmpty { "Canal" }
+                val num = obj.optString("num", "").trim()
+                val fullName = if (num.isNotEmpty()) "$num - $name" else name
+                val catId = obj.optString("category_id", "").trim()
+                val category = if (catId.isNotEmpty()) "Cat $catId" else "TV"
+                val icon = obj.optString("stream_icon", "").trim()
+                val streamId = obj.optString("stream_id", "").trim()
+                val streamType = obj.optString("stream_type", "").trim()
+                val panelBase = settings.xtreamPanelUrl.trim().removeSuffix("/")
+                val playUrl = if (streamId.isNotEmpty()) "$panelBase/live/${settings.xtreamUsername.trim()}/${settings.xtreamPassword.trim()}/$streamId.m3u8" else ""
+                val urls = if (playUrl.isNotEmpty()) listOf(playUrl) else extractChannelUrls(obj).takeIf { it.isNotEmpty() } ?: emptyList()
+                if (urls.isEmpty()) continue
+                out.add(TvChannel(name = fullName, category = category, logo = icon, urls = urls))
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     private inner class ChannelVH(val root: LinearLayout) : RecyclerView.ViewHolder(root) {
@@ -984,8 +1235,8 @@ class PlusTvView(
     companion object {
         private const val OVERLAY_AUTO_HIDE_MS = 4000L
         const val TDTCHANNELS_TV_JSON = "https://www.tdtchannels.com/lists/tv.json"
-        const val MAX_M3U_CHANNELS = 3000
-        const val MAX_M3U_BYTES = 12L * 1024L * 1024L
+        const val MAX_M3U_CHANNELS = 10000
+        const val MAX_M3U_BYTES = 64L * 1024L * 1024L
 
         private val NON_PLAYABLE_FORMATS = setOf(
             "web", "html", "webpage", "youtube", "twitch", "iframe", "embed", "dailymotion",

@@ -21,6 +21,7 @@ class Iap2Session private constructor(
     private val channel: Iap2CsmChannel,
     private val traceContext: String,
     private val onTrace: (String) -> Unit,
+    private val onIncomingFrame: ((Iap2Frame) -> Unit)? = null,
 ) : AutoCloseable {
     val isClosed: Boolean get() = channel.isClosed
 
@@ -65,7 +66,10 @@ class Iap2Session private constructor(
 
     fun recv(timeoutMillis: Long): Iap2Frame? {
         return try {
-            channel.recv(timeoutMillis)?.also { emitFrameTrace(Iap2TraceDirection.RX, it) }
+            channel.recv(timeoutMillis)?.also { frame ->
+                emitFrameTrace(Iap2TraceDirection.RX, frame)
+                onIncomingFrame?.invoke(frame)
+            }
         } catch (failure: Throwable) {
             emitTrace(
                 Iap2FrameFormatter.formatFailure(
@@ -119,27 +123,31 @@ class Iap2Session private constructor(
             underlying: BlockingDuplexByteStream,
             traceContext: String = "wired",
             onTrace: (String) -> Unit = {},
+            onIncomingFrame: ((Iap2Frame) -> Unit)? = null,
         ): Iap2Session =
-            Iap2Session(Iap2CsmChannel.open(underlying), traceContext, onTrace)
+            Iap2Session(Iap2CsmChannel.open(underlying), traceContext, onTrace, onIncomingFrame)
 
         fun openWireless(
             underlying: BlockingDuplexByteStream,
             traceContext: String = "wireless",
             onTrace: (String) -> Unit = {},
+            onIncomingFrame: ((Iap2Frame) -> Unit)? = null,
         ): Iap2Session =
-            Iap2Session(Iap2CsmChannel.openWireless(underlying), traceContext, onTrace)
+            Iap2Session(Iap2CsmChannel.openWireless(underlying), traceContext, onTrace, onIncomingFrame)
 
         fun openTunnel(
             underlying: BlockingDuplexByteStream,
             traceContext: String = "wireless-tunnel",
             onTrace: (String) -> Unit = {},
+            onIncomingFrame: ((Iap2Frame) -> Unit)? = null,
         ): Iap2Session =
-            Iap2Session(Iap2CsmChannel.openTunnel(underlying), traceContext, onTrace)
+            Iap2Session(Iap2CsmChannel.openTunnel(underlying), traceContext, onTrace, onIncomingFrame)
 
         fun wrap(
             channel: Iap2CsmChannel,
             traceContext: String = "iap2",
             onTrace: (String) -> Unit = {},
-        ): Iap2Session = Iap2Session(channel, traceContext, onTrace)
+            onIncomingFrame: ((Iap2Frame) -> Unit)? = null,
+        ): Iap2Session = Iap2Session(channel, traceContext, onTrace, onIncomingFrame)
     }
 }

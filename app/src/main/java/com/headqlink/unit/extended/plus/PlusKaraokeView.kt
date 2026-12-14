@@ -153,6 +153,7 @@ class PlusKaraokeView(
     }
 
     init {
+        com.headqlink.unit.bridgehost.UnitHttpBridge.init(context.applicationContext)
         orientation = VERTICAL
         setPadding(dp(12), dp(10), dp(12), dp(10))
 
@@ -529,8 +530,14 @@ class PlusKaraokeView(
             mainHandler.post {
                 if (destroyed || seq != fetchSeq || lastFetchedKey != key) return@post
                 if (res == null) {
-                    // No connection: try again in a while.
-                    showStageMessage(context.getString(R.string.qy_kar_offline), PanelFormat.DIM)
+                    // No connection: offer a manual retry (auto-retry still happens in the background).
+                    showStageMessage(
+                        context.getString(R.string.qy_kar_offline),
+                        PanelFormat.DIM,
+                    ) {
+                        lastFetchedKey = ""
+                        loadSongLyrics(artist, title, album, durationSec, live, sourceLabel, onLoaded)
+                    }
                     mainHandler.postDelayed({
                         if (!destroyed && lastFetchedKey == key) {
                             lastFetchedKey = ""
@@ -715,20 +722,32 @@ class PlusKaraokeView(
 
     // ================================================================== Stage rendering
 
-    private fun showStageMessage(msg: String, color: Int) {
+    private fun showStageMessage(msg: String, color: Int, onRetry: (() -> Unit)? = null) {
         lyricsStage.removeAllViews()
         clearStageRefs()
-        lyricsStage.addView(
+        val col = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+        }
+        col.addView(
             TextView(context).apply {
                 text = msg
                 setTextSp(28f)
                 setTextColor(color)
                 typeface = com.headqlink.unit.look.QFonts.create("sans-serif-black", Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding(dp(32), dp(32), dp(32), dp(32))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
             },
-            FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER),
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(16) },
         )
+        if (onRetry != null) {
+            col.addView(
+                pillButton(context.getString(R.string.qy_kar_find_lyrics), true, 16f, 16) { onRetry() },
+                LinearLayout.LayoutParams(WRAP, WRAP),
+            )
+        }
+        lyricsStage.addView(col, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
     }
 
     private fun clearStageRefs() {

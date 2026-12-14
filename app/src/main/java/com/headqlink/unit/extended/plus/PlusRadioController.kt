@@ -33,7 +33,7 @@ object PlusRadioController {
         val id: String,
         val name: String,
         val url: String,
-        val country: String = "ES",
+        val country: String = "PT",
         val tags: String = "",
         val favicon: String = "",
         val bitrateKbps: Int = 128,
@@ -105,6 +105,16 @@ object PlusRadioController {
         Station("at-fm4", "Radio FM4", "https://orf-live.ors-shoutcast.at/fm4-q2a", "AT", "Alternative · Indie", "", 128),
         Station("uk-bbc1", "BBC Radio 1", "https://stream.live.vc.bbcmedia.co.uk/bbc_radio_one", "GB", "Pop · Charts", "", 128),
         Station("fr-fip", "FIP Radio", "https://icecast.radiofrance.fr/fip-midfi.mp3", "FR", "Eclectic · Jazz", "", 128),
+        Station("pt-comercial", "Rádio Comercial", "https://stream-icy.bauermedia.pt/comercial.mp3", "PT", "Pop · Éxitos", "", 128),
+        Station("pt-rfm", "RFM", "https://playerservices.streamtheworld.com/api/livestream-redirect/RFMAAC_SC", "PT", "Pop · Hits", "", 64),
+        Station("pt-m80", "M80 Rádio", "https://stream-icy.bauermedia.pt/m80.mp3", "PT", "Clássicos · 70s 80s 90s", "", 128),
+        Station("pt-tsf", "TSF Rádio Notícias", "https://directo.tsf.pt/tsfdirecto.mp3", "PT", "Notícias · Debate", "", 128),
+        Station("pt-antena1", "Antena 1", "https://streaming-live.rtp.pt/liveradio/antena180a/playlist.m3u8?DVR", "PT", "Pública · Notícias · Cultura", "", 180),
+        Station("pt-antena3", "Antena 3", "https://streaming-live.rtp.pt/liveradio/antena380a/playlist.m3u8?DVR", "PT", "Alternativa · Nova Música", "", 172),
+        Station("pt-cidade", "Cidade FM", "https://stream-icy.bauermedia.pt/cidade.mp3", "PT", "Pop · Urbana", "", 128),
+        Station("pt-renascenca", "Rádio Renascença", "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_RENASCENCA_SC", "PT", "Notícias · Música", "", 64),
+        Station("pt-megahits", "Mega Hits", "https://playerservices.streamtheworld.com/api/livestream-redirect/MEGA_HITS_SC", "PT", "Pop · Dance", "", 64),
+        Station("pt-oceano", "RFM Oceano Pacífico", "https://23543.live.streamtheworld.com/OCEANPACIFICAAC.aac", "PT", "Soft · Clássicos", "", 64),
     )
 
     private val API_MIRRORS = listOf(
@@ -186,9 +196,9 @@ object PlusRadioController {
     fun fetchStations(countryCode: String, query: String = ""): List<Station> {
         val cleanQ = query.trim()
         val path = if (cleanQ.isNotEmpty()) {
-            "/json/stations/byname/${URLEncoder.encode(cleanQ, "UTF-8")}?limit=40&order=clickcount&reverse=true&hidebroken=true"
+            "/json/stations/byname/${URLEncoder.encode(cleanQ, "UTF-8")}?limit=150&order=clickcount&reverse=true&hidebroken=true"
         } else {
-            "/json/stations/bycountrycodeexact/${countryCode.uppercase()}?limit=40&order=clickcount&reverse=true&hidebroken=true"
+            "/json/stations/bycountrycodeexact/${countryCode.uppercase()}?limit=150&order=clickcount&reverse=true&hidebroken=true"
         }
         for (base in API_MIRRORS) {
             val body = EvRouteEngine.httpGet(base + path) ?: continue

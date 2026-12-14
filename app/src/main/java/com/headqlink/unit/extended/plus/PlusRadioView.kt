@@ -58,7 +58,7 @@ class PlusRadioView(
     private val nowSubTv: TextView
     private val playPauseBtn: TextView
 
-    private var activeFilter: String = "ES"
+    private var activeFilter: String = "PT"
     private var stations: List<PlusRadioController.Station> = emptyList()
     private var favUrls: Set<String> = emptySet()
     private var playingUrl: String? = null
@@ -203,9 +203,9 @@ class PlusRadioView(
         refreshFavoritesSet()
         applyFilterVisuals()
         // Mostrar emisoras de arranque de inmediato y actualizar en vivo con radio-browser.info
-        stations = PlusRadioController.STARTER_STATIONS.filter { it.country == "ES" }
+        stations = PlusRadioController.STARTER_STATIONS.filter { it.country == "PT" }
         adapter.notifyDataSetChanged()
-        loadStations("ES", "")
+        loadStations("PT", "")
 
         uiScope.launch {
             PlusRadioController.state.collect { st ->
@@ -215,6 +215,7 @@ class PlusRadioView(
                     nowSubTv.text = when {
                         st.error != null -> "⚠️ ${st.error}"
                         st.isBuffering -> context.getString(R.string.qu_plus_buffering)
+                        st.isPlaying && st.nowPlayingTitle.isNotBlank() -> "🎵 ${st.nowPlayingTitle}"
                         st.isPlaying -> "● ${context.getString(R.string.qu_plus_live_on_air)} · ${st.station.bitrateKbps} kbps"
                         else -> context.getString(R.string.qu_plus_paused)
                     }
