@@ -1,6 +1,8 @@
 name: Build Qonecta Unit+ APK
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -36,20 +38,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build APK
-        run: chmod +x gradlew && ./gradlew :app:assembleGithubRelease --stacktrace
+      - name: Build APK (githubCoche - sem R8)
+        run: chmod +x gradlew && ./gradlew :app:assembleGithubCoche --stacktrace
 
-      - name: Sign APK
+      - name: Package APK
         run: |
-          UNSIGNED=$(ls app/build/outputs/apk/github/release/*.apk | head -1)
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -1)
-          keytool -genkeypair -v -keystore /tmp/unitplus.jks -alias unitplus -keyalg RSA -keysize 2048 -validity 10000 -storepass qonecta2026 -keypass qonecta2026 -dname "CN=Hugo Fonte,O=Qonecta,C=PT"
-          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" /tmp/aligned.apk
-          "$BUILD_TOOLS/apksigner" sign --ks /tmp/unitplus.jks --ks-pass pass:qonecta2026 --out QonectaUnitPlus_PT.apk /tmp/aligned.apk
+          SRC_APK=$(find app/build/outputs/apk -name "*.apk" | head -1)
+          echo "Found APK: $SRC_APK"
+          cp "$SRC_APK" QonectaUnitPlus_PT_raw.apk
 
       - name: Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v$(date +%Y.%m.%d)-plus"
-          gh release create "$TAG" QonectaUnitPlus_PT.apk --title "Qonecta Unit+ ($TAG)" --notes "Compilação Qonecta Unit+ (Extended + Browser + Rádio + CarPlay)."
+          TAG="v$(date +%Y.%m.%d-%H%M)-plus"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          gh release create "$TAG" QonectaUnitPlus_PT_raw.apk --title "Qonecta Unit+ ($TAG)" --notes "Compilação githubCoche (Mic CarPlay + Rádios PT + Karaoke + Xtream IPTV)."
