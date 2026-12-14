@@ -1040,12 +1040,12 @@ class PlusTvView(
             settings.xtreamPassword = pw
             if (p.isEmpty() || u.isEmpty() || pw.isEmpty()) {
                 statusTv.text = context.getString(R.string.qy_tv_xtream_missing)
-                return@dialogBtn
+            } else {
+                val m3uUrl = "$p/get.php?username=${URLEncoder.encode(u, "UTF-8")}&password=${URLEncoder.encode(pw, "UTF-8")}&type=m3u_plus&output=m3u8"
+                settings.customIptvUrl = m3uUrl
+                dlgRef?.dismiss()
+                loadChannelsAsync()
             }
-            val m3uUrl = "$p/get.php?username=${URLEncoder.encode(u, "UTF-8")}&password=${URLEncoder.encode(pw, "UTF-8")}&type=m3u_plus&output=m3u8"
-            settings.iptvUrl = m3uUrl
-            dlgRef?.dismiss()
-            loadChannelsAsync()
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         box.addView(btnRow)
 
@@ -1080,7 +1080,7 @@ class PlusTvView(
         val fullUrl = "$apiUrl?username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}&action=get_live_streams"
 
         ioExecutor.execute {
-            val raw = runCatching { UnitHttpBridge.get(fullUrl, timeoutMs = 15_000) }.getOrNull()
+            val raw = runCatching { com.headqlink.unit.bridgehost.UnitHttpBridge.get(fullUrl, timeoutMs = 15_000) }.getOrNull()
             val channels: List<TvChannel> = if (raw != null) parseXtreamCodesLive(raw) else emptyList()
             mainHandler.post {
                 if (destroyed) return@post
