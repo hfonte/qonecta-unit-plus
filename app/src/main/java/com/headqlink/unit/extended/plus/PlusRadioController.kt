@@ -9,16 +9,27 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.andrerinas.openheadunit.utils.AppLog
 import com.andrerinas.openheadunit.utils.Settings
+import com.headqlink.unit.bridgehost.UnitHttpBridge
 import com.headqlink.unit.extended.EvRouteEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
 
 /**
  * Controlador singleton de Radio Online para **Qonecta Unit+**:
@@ -51,9 +62,24 @@ object PlusRadioController {
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
+    fun init(context: Context) {
+        UnitHttpBridge.init(context.applicationContext)
+    }
+
+    /** `true` se a última `fetchStations` veio da rede; `false` se usou `STARTER_STATIONS` local. */
+    @Volatile
+    var lastFetchFromNetwork: Boolean = false
+
     private var player: ExoPlayer? = null
     private var currentQueue: List<Station> = emptyList()
     private var currentIndex: Int = -1
+    private var currentStation: Station? = null
+    /** URL ativa (pode ser http após fallback de https). */
+    private var currentActiveUrl: String? = null
+    /** Já tentou fallback https→http nesta estação? */
+    private var retriedHttp: Boolean = false
+    private val playSeqHolder = AtomicLong(0)
+    private val playExecutor = Executors.newSingleThreadExecutor()
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -77,10 +103,21 @@ object PlusRadioController {
 
         override fun onPlayerError(error: PlaybackException) {
             AppLog.w("[QU-PlusRadio] Playback error: ${error.errorCodeName}")
+            val curUrl = currentActiveUrl
+            if (curUrl != null && curUrl.startsWith("https://", ignoreCase = true) && !retriedHttp) {
+                retriedHttp = true
+                val httpUrl = curUrl.replaceFirst("https://", "http://")
+                val p = player ?: return
+                val st = currentStation
+                if (st != null) {
+                    prepareAndPlay(p, httpUrl, st)
+                }
+                return
+            }
             _state.value = _state.value.copy(
                 isPlaying = false,
                 isBuffering = false,
-                error = error.localizedMessage ?: com.headqlink.unit.look.QStr.get(com.andrerinas.openheadunit.R.string.qy_radio_error),
+                error = "${error.errorCodeName} (${error.cause?.message ?: error.localizedMessage ?: com.headqlink.unit.look.QStr.get(com.andrerinas.openheadunit.R.string.qy_radio_error)})",
             )
         }
     }
@@ -103,42 +140,109 @@ object PlusRadioController {
         Station("de-antenne", "Antenne Bayern", "https://stream.antenne.de/antenne/stream/mp3", "DE", "Pop · Hits", "", 128),
         Station("at-oe3", "Hitradio Ö3", "https://orf-live.ors-shoutcast.at/oe3-q2a", "AT", "Pop · Hits", "", 128),
         Station("at-fm4", "Radio FM4", "https://orf-live.ors-shoutcast.at/fm4-q2a", "AT", "Alternative · Indie", "", 128),
-        Station("uk-bbc1", "BBC Radio 1", "https://stream.live.vc.bbcmedia.co.uk/bbc_radio_one", "GB", "Pop · Charts", "", 128),
+        Station("uk-bbc1", "BBC Radio 1", "http://as-hls-ww-live.akamaized.net/pool_01505109/live/ww/bbc_radio_one/bbc_radio_one.isml/bbc_radio_one-audio%3d128000.norewind.m3u8", "GB", "Pop · Charts", "", 128),
+        Station("uk-bbc2", "BBC Radio 2", "http://as-hls-ww-live.akamaized.net/pool_74208725/live/ww/bbc_radio_two/bbc_radio_two.isml/bbc_radio_two-audio%3d128000.norewind.m3u8", "GB", "Pop · Charts", "", 128),
+        Station("uk-bbc4", "BBC Radio 4", "http://as-hls-ww-live.akamaized.net/pool_55057080/live/ww/bbc_radio_fourfm/bbc_radio_fourfm.isml/bbc_radio_fourfm-audio=320000.norewind.m3u8", "GB", "Notícias · Fala", "", 320),
+        Station("uk-bbc5", "BBC Radio 5 Live", "http://as-hls-ww-live.akamaized.net/pool_89021708/live/ww/bbc_radio_five_live/bbc_radio_five_live.isml/bbc_radio_five_live-audio%3d128000.norewind.m3u8", "GB", "Desporto · Notícias", "", 128),
+        Station("uk-bbc6", "BBC Radio 6 Music", "http://as-hls-ww-live.akamaized.net/pool_81827798/live/ww/bbc_6music/bbc_6music.isml/bbc_6music-audio%3d320000.norewind.m3u8", "GB", "Música · Alternativa", "", 320),
+        Station("uk-bbcws", "BBC World Service", "https://stream.live.vc.bbcmedia.co.uk/bbc_world_service", "GB", "Internacional · Notícias", "", 56),
+        Station("uk-heart80s", "Heart 80s", "https://media-ssl.musicradio.com/Heart80sMP3", "GB", "Pop · 80s", "", 128),
+        Station("uk-heart90s", "Heart 90s", "https://media-ssl.musicradio.com/Heart90sMP3", "GB", "Pop · 90s", "", 128),
+        Station("uk-capital", "Capital UK", "https://media-ssl.musicradio.com/CapitalUK", "GB", "Pop · Éxitos", "", 48),
+        Station("uk-capital-ldn", "Capital FM London", "http://media-ice.musicradio.com/CapitalMP3", "GB", "Pop · Londres", "", 128),
+        Station("uk-lbc", "LBC Radio", "http://media-sov.musicradio.com/LBC973MP3Low", "GB", "Conversação · Notícias", "", 48),
+        Station("uk-talksport", "talkSPORT", "https://radio.talksport.com/stream", "GB", "Desporto · Direto", "", 63),
+        Station("uk-gold", "Gold", "https://media-ssl.musicradio.com/GoldMP3", "GB", "Clássicos · 70s 80s", "", 128),
+        Station("uk-smooth", "Smooth Chill", "https://media-ssl.musicradio.com/ChillMP3", "GB", "Suave · Relax", "", 128),
         Station("fr-fip", "FIP Radio", "https://icecast.radiofrance.fr/fip-midfi.mp3", "FR", "Eclectic · Jazz", "", 128),
         Station("pt-comercial", "Rádio Comercial", "https://stream-icy.bauermedia.pt/comercial.mp3", "PT", "Pop · Éxitos", "", 128),
         Station("pt-rfm", "RFM", "https://playerservices.streamtheworld.com/api/livestream-redirect/RFMAAC_SC", "PT", "Pop · Hits", "", 64),
         Station("pt-m80", "M80 Rádio", "https://stream-icy.bauermedia.pt/m80.mp3", "PT", "Clássicos · 70s 80s 90s", "", 128),
-        Station("pt-tsf", "TSF Rádio Notícias", "https://directo.tsf.pt/tsfdirecto.mp3", "PT", "Notícias · Debate", "", 128),
+        Station("pt-tsf", "TSF Rádio Notícias", "http://directo.tsf.pt/tsfdirecto.mp3", "PT", "Notícias · Debate", "", 128),
         Station("pt-antena1", "Antena 1", "https://streaming-live.rtp.pt/liveradio/antena180a/playlist.m3u8?DVR", "PT", "Pública · Notícias · Cultura", "", 180),
         Station("pt-antena3", "Antena 3", "https://streaming-live.rtp.pt/liveradio/antena380a/playlist.m3u8?DVR", "PT", "Alternativa · Nova Música", "", 172),
         Station("pt-cidade", "Cidade FM", "https://stream-icy.bauermedia.pt/cidade.mp3", "PT", "Pop · Urbana", "", 128),
         Station("pt-renascenca", "Rádio Renascença", "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_RENASCENCA_SC", "PT", "Notícias · Música", "", 64),
         Station("pt-megahits", "Mega Hits", "https://playerservices.streamtheworld.com/api/livestream-redirect/MEGA_HITS_SC", "PT", "Pop · Dance", "", 64),
         Station("pt-oceano", "RFM Oceano Pacífico", "https://23543.live.streamtheworld.com/OCEANPACIFICAAC.aac", "PT", "Soft · Clássicos", "", 64),
+        Station("pt-smooth", "Smooth FM", "https://stream-icy.bauermedia.pt/smooth.mp3", "PT", "Suave · Clássicos", "", 128),
+        Station("pt-observador", "Rádio Observador", "http://195.23.85.126:8455/stream", "PT", "Notícias", "", 128),
+        Station("pt-m80ballads", "M80 Ballads", "https://stream-icy.bauermedia.pt/m80ballads.aac", "PT", "Baladas · Românticos", "", 127),
+        Station("pt-m80portugal", "M80 Portugal", "https://stream-icy.bauermedia.pt/m80nacional.aac", "PT", "Pop · Portugal", "", 128),
     )
 
     private val API_MIRRORS = listOf(
+        "https://all.api.radio-browser.info",
         "https://de1.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
         "https://nl1.api.radio-browser.info",
         "https://at1.api.radio-browser.info",
+        "http://de1.api.radio-browser.info",
+        "http://all.api.radio-browser.info",
+        "http://nl1.api.radio-browser.info",
     )
 
     fun play(context: Context, queue: List<Station>, index: Int) {
         if (queue.isEmpty() || index !in queue.indices) return
         mainHandler.post {
+            UnitHttpBridge.init(context.applicationContext)
             currentQueue = queue
             currentIndex = index
             val st = queue[index]
+            currentStation = st
+            currentActiveUrl = st.url
+            retriedHttp = false
             val p = ensurePlayer(context.applicationContext)
             _state.value = PlaybackState(station = st, isPlaying = false, isBuffering = true, error = null)
-            try {
-                p.setMediaItem(MediaItem.fromUri(st.url))
-                p.prepare()
-                p.playWhenReady = true
-            } catch (e: Exception) {
-                _state.value = PlaybackState(station = st, isPlaying = false, isBuffering = false, error = e.message)
+            val seq = playSeqHolder.incrementAndGet()
+            val url = st.url
+            val isPlaylist = (url.endsWith(".pls", ignoreCase = true) || url.endsWith(".m3u", ignoreCase = true)) &&
+                !url.endsWith(".m3u8", ignoreCase = true) && !url.contains("playlist.m3u8", ignoreCase = true)
+            if (isPlaylist) {
+                playExecutor.execute {
+                    val resolved = resolvePlaylist(url)
+                    mainHandler.post {
+                        if (playSeqHolder.get() != seq) return@post
+                        currentActiveUrl = resolved ?: url
+                        prepareAndPlay(p, currentActiveUrl!!, st)
+                    }
+                }
+            } else {
+                prepareAndPlay(p, url, st)
             }
         }
+    }
+
+    private fun prepareAndPlay(p: ExoPlayer, url: String, st: Station) {
+        try {
+            p.stop()
+            p.setMediaItem(MediaItem.fromUri(url))
+            p.prepare()
+            p.play()
+        } catch (e: Exception) {
+            _state.value = PlaybackState(station = st, isPlaying = false, isBuffering = false, error = e.message)
+        }
+    }
+
+    /** Resolve um .pls/.m3u para o primeiro link de áudio http(s). */
+    private fun resolvePlaylist(url: String): String? {
+        return runCatching {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 QonectaUnitPlus/0.7")
+            val body = conn.inputStream.bufferedReader().readText()
+            conn.disconnect()
+            val isPls = url.endsWith(".pls", ignoreCase = true)
+            val line = body.lineSequence().firstOrNull { l ->
+                val t = l.trim()
+                if (isPls) t.startsWith("File1=", ignoreCase = true) else
+                    t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true)
+            } ?: return@runCatching null
+            val trimmed = line.trim()
+            return@runCatching if (isPls) trimmed.substringAfter('=').trim() else trimmed
+        }.getOrNull()
     }
 
     fun togglePlayPause() {
@@ -177,16 +281,28 @@ object PlusRadioController {
         }
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun ensurePlayer(appCtx: Context): ExoPlayer {
         player?.let { return it }
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        return ExoPlayer.Builder(appCtx)
+        val renderersFactory = DefaultRenderersFactory(appCtx).setEnableDecoderFallback(true)
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 QonectaUnitPlus/0.7")
+        val dataSourceFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        return ExoPlayer.Builder(appCtx, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(attrs, true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .also {
+                it.setWakeMode(C.WAKE_MODE_NETWORK)
                 it.addListener(playerListener)
                 player = it
             }
@@ -198,17 +314,66 @@ object PlusRadioController {
         val path = if (cleanQ.isNotEmpty()) {
             "/json/stations/byname/${URLEncoder.encode(cleanQ, "UTF-8")}?limit=150&order=clickcount&reverse=true&hidebroken=true"
         } else {
-            "/json/stations/bycountrycodeexact/${countryCode.uppercase()}?limit=150&order=clickcount&reverse=true&hidebroken=true"
+            "/json/stations/search?countrycode=${URLEncoder.encode(countryCode.uppercase(), "UTF-8")}&order=clickcount&reverse=true&hidebroken=true&limit=150"
         }
+        lastFetchFromNetwork = false
         for (base in API_MIRRORS) {
-            val body = EvRouteEngine.httpGet(base + path) ?: continue
-            val parsed = parseRadioBrowserJson(body)
-            if (parsed.isNotEmpty()) return parsed
+            val url = base + path
+            val body = UnitHttpBridge.get(url, timeoutMs = 7_000)
+                ?: directHttpGet(url, 6_000)
+            if (body != null) {
+                val parsed = parseRadioBrowserJson(body)
+                if (parsed.isNotEmpty()) {
+                    lastFetchFromNetwork = true
+                    return parsed
+                }
+            }
         }
+        lastFetchFromNetwork = false
         return STARTER_STATIONS.filter {
             cleanQ.isEmpty() && it.country.equals(countryCode, ignoreCase = true) ||
                 cleanQ.isNotEmpty() && (it.name.contains(cleanQ, ignoreCase = true) || it.tags.contains(cleanQ, ignoreCase = true))
         }.ifEmpty { STARTER_STATIONS }
+    }
+
+    /** HTTP direto com HttpURLConnection (fallback quando UnitHttpBridge não responde). */
+    private fun directHttpGet(url: String, timeoutMs: Int): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                setRequestProperty("User-Agent", "QonectaUnitPlus/0.7 (Leapmotor C10)")
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("Accept-Encoding", "gzip")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            val raw = conn.inputStream
+            val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+                GZIPInputStream(raw)
+            } else raw
+            val maxBytes = 4L * 1024L * 1024L
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            var totalChars = 0L
+            java.io.BufferedReader(java.io.InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                while (totalChars < maxBytes) {
+                    val read = reader.read(buf)
+                    if (read <= 0) break
+                    val allowed = minOf(read.toLong(), maxBytes - totalChars).toInt()
+                    sb.append(buf, 0, allowed)
+                    totalChars += allowed
+                }
+            }
+            sb.toString()
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     fun parseRadioBrowserJson(json: String): List<Station> {
@@ -220,6 +385,9 @@ object PlusRadioController {
             val name = o.optString("name").trim()
             val url = o.optString("url_resolved").ifBlank { o.optString("url") }.trim()
             if (name.isEmpty() || url.isEmpty() || !url.startsWith("http")) continue
+            // stream.live.vc.bbcmedia.co.uk/bbc_radio_* devolve HTML em vez de áudio; ignora.
+            if (url.contains("stream.live.vc.bbcmedia.co.uk/bbc_radio_")) continue
+            // bbc_world_service e demais http(s) são mantidas.
             val key = name.lowercase()
             if (!seen.add(key)) continue
             out.add(
@@ -242,7 +410,7 @@ object PlusRadioController {
      * (an .m3u8 with #EXT-X- tags), it becomes a single station. Run off the main thread.
      */
     fun fetchM3u(url: String): List<Station> {
-        val body = EvRouteEngine.httpGet(url) ?: return emptyList()
+        val body = UnitHttpBridge.get(url, timeoutMs = 15_000) ?: directHttpGet(url, 15_000) ?: return emptyList()
         if (body.contains("#EXT-X-")) {
             val name = url.substringAfterLast('/').substringBefore('?').ifBlank { url }
             return listOf(Station(id = url, name = name, url = url, country = "", tags = "M3U"))

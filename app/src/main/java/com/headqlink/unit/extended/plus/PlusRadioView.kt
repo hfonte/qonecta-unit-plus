@@ -44,7 +44,7 @@ class PlusRadioView(
 
     private val sf = PanelScale.factor(context)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newFixedThreadPool(2)
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val filterPills = LinkedHashMap<String, TextView>()
@@ -64,8 +64,10 @@ class PlusRadioView(
     private var playingUrl: String? = null
     private var compactMode: Boolean = false
     private var destroyed = false
+    private var loadSeq = 0
 
     init {
+        PlusRadioController.init(context)
         orientation = VERTICAL
         setBackgroundColor(PanelFormat.BG)
         setPadding(u(16), u(12), u(16), u(14))
@@ -281,11 +283,12 @@ class PlusRadioView(
             return
         }
         statusTv.text = context.getString(R.string.qu_plus_loading)
+        val seq = ++loadSeq
         ioExecutor.execute {
             val all = runCatching { PlusRadioController.fetchM3u(url) }.getOrDefault(emptyList())
             val shown = if (q.isEmpty()) all else all.filter { it.name.contains(q, ignoreCase = true) || it.tags.contains(q, ignoreCase = true) }
             mainHandler.post {
-                if (destroyed || activeFilter != M3U) return@post
+                if (destroyed || activeFilter != M3U || seq != loadSeq) return@post
                 stations = shown
                 statusTv.text = if (all.isEmpty()) {
                     context.getString(R.string.qy_radio_m3u_failed)
@@ -329,13 +332,21 @@ class PlusRadioView(
             adapter.notifyDataSetChanged()
             return
         }
+        // Mostra imediatamente as estações iniciais do país enquanto a rede carrega em segundo plano.
+        stations = PlusRadioController.STARTER_STATIONS.filter {
+            it.country.equals(country, ignoreCase = true)
+        }
+        adapter.notifyDataSetChanged()
+
+        val seq = ++loadSeq
         statusTv.text = context.getString(R.string.qu_plus_loading)
         ioExecutor.execute {
-            val fetched = PlusRadioController.fetchStations(if (country == "FAV") "ES" else country, query)
+            val fetched = PlusRadioController.fetchStations(if (country == "FAV") "PT" else country, query)
             mainHandler.post {
-                if (destroyed || activeFilter == M3U) return@post
+                if (destroyed || activeFilter == M3U || seq != loadSeq) return@post
                 stations = fetched
-                statusTv.text = context.getString(R.string.qy_radio_count, fetched.size.toString())
+                val sufixo = if (PlusRadioController.lastFetchFromNetwork) "" else " (lista local)"
+                statusTv.text = context.getString(R.string.qy_radio_count, fetched.size.toString()) + sufixo
                 adapter.notifyDataSetChanged()
             }
         }
