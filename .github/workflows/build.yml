@@ -39,7 +39,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK (githubCoche - sem R8)
-        run: chmod +x gradlew && ./gradlew :app:assembleGithubCoche --stacktrace
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          if ! ./gradlew :app:assembleGithubCoche --stacktrace 2>&1 | tee /tmp/gradle_build.log; then
+            python3 - <<'PY'
+          lines = open("/tmp/gradle_build.log", errors="replace").read().splitlines()
+          errs = [l for l in lines if l.startswith("e: ") or "FAILURE:" in l or "Execution failed" in l or "* What went wrong:" in l or l.startswith("> ")]
+          chosen = errs[:15] if errs else lines[-25:]
+          for chunk_start in range(0, len(chosen), 5):
+              msg = "\n".join(chosen[chunk_start:chunk_start+5])
+              print("::error::" + msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          PY
+            exit 1
+          fi
 
       - name: Package APK
         run: |
