@@ -3,6 +3,8 @@ package com.headqlink.unit.extended
 import android.os.Handler
 import android.os.Looper
 import android.app.AlertDialog
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -99,6 +101,7 @@ class ExtendedProjectionHost(
     private var lastAaGear = -1
     private var lastAaSocInt = -1
     private var lastAaRangeInt = -1
+    private var autoArrivalTriggeredForStartedAtMs = 0L
 
     // Low battery warning (LowSocAlert): nearest fast chargers once the SoC goes under the driver's %.
     private var lowSocView: LowSocAlertView? = null
@@ -1185,14 +1188,20 @@ class ExtendedProjectionHost(
         val sf = com.headqlink.unit.extended.PanelScale.factor(context)
         fun px(v: Int): Int = (v * sf).roundToInt()
 
-        val mapsUrl = StringBuilder("https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lon}&travelmode=driving")
-        if (via.isNotEmpty()) {
-            mapsUrl.append("&waypoints=")
-            mapsUrl.append(via.map { "${it.lat},${it.lon}" }.joinToString("|"))
+        var useWaze = settings.preferredNavApp == "waze"
+        fun buildUrl(waze: Boolean): String {
+            if (waze) {
+                val t = via.firstOrNull() ?: dest
+                return "https://waze.com/ul?ll=${t.lat},${t.lon}&navigate=yes"
+            }
+            val mapsUrl = StringBuilder("https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lon}&travelmode=driving")
+            if (via.isNotEmpty()) {
+                mapsUrl.append("&waypoints=")
+                mapsUrl.append(via.joinToString("|") { "${it.lat},${it.lon}" })
+            }
+            return mapsUrl.toString()
         }
-        val urlStr = mapsUrl.toString()
 
-        val qrBitmap = QrCodeGenerator.generateQrCode(urlStr, px(400))
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(22), px(20), px(22), px(18))
@@ -1203,67 +1212,84 @@ class ExtendedProjectionHost(
                 setStroke(px(1).coerceAtLeast(1), PanelFormat.OUTLINE)
             }
         }
-        box.addView(
-            TextView(context).apply {
-                text = context.getString(R.string.qu_plus_carplay_scan_qr)
-                setTextColor(PanelFormat.TEXT)
-                setScaledTextSize(sf, 17f)
-                typeface = QFonts.create("sans-serif-medium", Typeface.BOLD)
-                gravity = Gravity.CENTER
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(14) },
-        )
-        if (qrBitmap != null) {
-            val qrImg = ImageView(context).apply { setImageBitmap(qrBitmap) }
-            box.addView(qrImg, LinearLayout.LayoutParams(px(260), px(260)).apply {
-                gravity = Gravity.CENTER
-                topMargin = px(4)
-                bottomMargin = px(14)
-            })
+        val titleTv = TextView(context).apply {
+            setTextColor(PanelFormat.TEXT)
+            setScaledTextSize(sf, 17f)
+            typeface = QFonts.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
         }
-        box.addView(
-            TextView(context).apply {
-                text = urlStr.take(120)
-                setTextColor(PanelFormat.MUTED)
-                setScaledTextSize(sf, 11f)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(14) },
+        box.addView(titleTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(10) })
+
+        val qrImg = ImageView(context)
+        box.addView(qrImg, LinearLayout.LayoutParams(px(260), px(260)).apply {
+            gravity = Gravity.CENTER
+            topMargin = px(4)
+            bottomMargin = px(10)
+        })
+
+        val subTv = TextView(context).apply {
+            setTextColor(PanelFormat.MUTED)
+            setScaledTextSize(sf, 12f)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }
+        box.addView(subTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(12) })
+
+        lateinit var switchBtn: TextView
+        fun refreshQr() {
+            val urlStr = buildUrl(useWaze)
+            titleTv.text = if (useWaze) "👻 QR Waze (iPhone)" else context.getString(R.string.qu_plus_carplay_scan_qr)
+            QrCodeGenerator.generateQrCode(urlStr, px(400))?.let { qrImg.setImageBitmap(it) }
+            subTv.text = if (useWaze && via.isNotEmpty()) {
+                "1.ª paragem: ${via.first().name}\n(Waze só aceita 1 paragem; usa Maps para o trajeto completo)"
+            } else if (via.isNotEmpty()) {
+                "${dest.name} + ${via.size} paragem(ns) de carga"
+            } else {
+                dest.name
+            }
+            switchBtn.text = if (useWaze) "🗺️ Ver QR Google Maps (${via.size + 1} pts)" else "👻 Ver QR Waze"
+        }
+
+        var dlgRef: AlertDialog? = null
+        val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        switchBtn = pillBtn("👻 QR Waze", accent = false) {
+            useWaze = !useWaze
+            refreshQr()
+        }
+        btnRow.addView(switchBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
+        btnRow.addView(
+            pillBtn(context.getString(android.R.string.ok), accent = true) { dlgRef?.dismiss() },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        box.addView(
-            pillBtn(context.getString(android.R.string.ok), accent = true) { /* dismiss */ },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = px(4)
-                bottomMargin = px(4)
-            },
-        )
+        box.addView(btnRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        refreshQr()
 
         val dlg = AlertDialog.Builder(context).setView(box).create()
+        dlgRef = dlg
         dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        val okView = box.getChildAt(box.childCount - 1)
-        okView.setOnClickListener { dlg.dismiss() }
         dlg.show()
     }
 
     private fun pillBtn(label: String, accent: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
         text = label
-        setTextColor(if (accent) PanelFormat.ACCENT else PanelFormat.TEXT)
+        setTextColor(if (accent) PanelFormat.TAB_ACTIVE_TEXT else PanelFormat.TEXT)
         setScaledTextSize(sfForUi(), 14f)
         typeface = QFonts.create("sans-serif-medium", Typeface.BOLD)
         gravity = Gravity.CENTER
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = PanelLook.corner(16f)
-            setColor(if (accent) PanelFormat.ACCENT else PanelFormat.SURFACE)
-            setStroke(1, PanelFormat.OUTLINE)
+            if (accent) setColor(PanelFormat.TAB_ACTIVE_BG)
+            else {
+                setColor(PanelFormat.SURFACE_HI)
+                setStroke(1, PanelFormat.OUTLINE)
+            }
         }
         background = bg
-        paddingTop = (8f * sfForUi()).roundToInt()
-        paddingBottom = (8f * sfForUi()).roundToInt()
-        paddingStart = (16f * sfForUi()).roundToInt()
-        paddingEnd = (16f * sfForUi()).roundToInt()
+        val pH = (14f * sfForUi()).roundToInt()
+        val pV = (8f * sfForUi()).roundToInt()
+        setPadding(pH, pV, pH, pV)
         setOnClickListener { onClick() }
     }
 
@@ -1425,6 +1451,7 @@ class ExtendedProjectionHost(
                             shellView?.bind(snap)
                         }
                         ActiveEvRouteBus.updateFromSnapshot(snap)
+                        checkAutoArrivalInHost(snap)
                         onLowSocSnapshot(snap)
                         CompanionBridgeHost.onVehicleSnapshot(context, snap)
                         forwardPassiveSensorsToAa(snap)
@@ -1433,6 +1460,27 @@ class ExtendedProjectionHost(
             }
         }
         updateFreshnessTicker()
+    }
+
+    private fun checkAutoArrivalInHost(snap: SafeLeapBatteryProbe.VehicleSnapshot) {
+        val active = ActiveEvRouteBus.state.value ?: return
+        val prog = active.progress
+        val speedKmh = if (snap.speedKmh.isNaN()) 99.0 else snap.speedKmh
+        val atDest = prog.remainingKm <= 0.25 && (prog.drivenKm >= 0.5 || active.plan.distanceKm <= 1.0) && speedKmh <= 12.0
+        if (!atDest || autoArrivalTriggeredForStartedAtMs == active.startedAtMs) return
+        autoArrivalTriggeredForStartedAtMs = active.startedAtMs
+        val destName = active.plan.destName
+        mainHandler.postDelayed({
+            val cur = ActiveEvRouteBus.state.value ?: return@postDelayed
+            if (cur.startedAtMs == active.startedAtMs && cur.progress.remainingKm <= 0.35) {
+                Toast.makeText(
+                    context,
+                    "🏁 $destName",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                ActiveEvRouteBus.clear()
+            }
+        }, 4_000L)
     }
 
     private fun forwardPassiveSensorsToAa(snap: SafeLeapBatteryProbe.VehicleSnapshot) {

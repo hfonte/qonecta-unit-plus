@@ -221,17 +221,23 @@ object UnitHttpBridge {
      * Descarga línea a línea con límite seguro de bytes para evitar OutOfMemoryError en listas M3U grandes.
      * Devuelve `true` si pudo abrir el flujo (aunque el callback corte antes del final).
      */
+    @Volatile var lastStreamStatus: Int? = null
+        private set
+
     fun streamLines(
         urlStr: String,
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = 15_000,
         maxBytes: Long = MAX_BODY_BYTES,
+        userAgent: String = DEFAULT_USER_AGENT,
         onLine: (String) -> Boolean,
     ): Boolean {
+        lastStreamStatus = null
         val proxyReady = CompanionBridgeHost.canProxyHttp
         val directLikely = hasValidatedDirectInternet()
         if (!directLikely && proxyReady) {
-            proxyViaCompanion(urlStr, "GET", null, null, headers, timeoutMs)?.let { res ->
+            proxyViaCompanion(urlStr, "GET", null, null, headers, timeoutMs, userAgent)?.let { res ->
+                lastStreamStatus = res.status
                 var acc = 0L
                 for (line in res.body.lineSequence()) {
                     acc += line.length + 1
@@ -248,12 +254,13 @@ object UnitHttpBridge {
                 instanceFollowRedirects = true
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
-                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "application/json, text/plain, */*")
                 setRequestProperty("Accept-Encoding", "gzip")
                 for ((k, v) in headers) setRequestProperty(k, v)
             }
             val code = conn.responseCode
+            lastStreamStatus = code
             if (code !in 200..299) {
                 false
             } else {
@@ -279,7 +286,8 @@ object UnitHttpBridge {
 
         if (directOk) return true
         if (proxyReady) {
-            proxyViaCompanion(urlStr, "GET", null, null, headers, timeoutMs)?.let { res ->
+            proxyViaCompanion(urlStr, "GET", null, null, headers, timeoutMs, userAgent)?.let { res ->
+                lastStreamStatus = res.status
                 var acc = 0L
                 for (line in res.body.lineSequence()) {
                     acc += line.length + 1

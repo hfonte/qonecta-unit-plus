@@ -71,11 +71,17 @@ class PlusTvView(
 
     enum class ViewMode { NORMAL, LARGE, TRUE_FULLSCREEN }
 
+    enum class TvKind { LIVE, MOVIE, SERIES }
+
+    enum class TvMode { LIVE, PT, MOVIE, SERIES }
+
     data class TvChannel(
         val name: String,
         val category: String,
         val logo: String,
         val urls: List<String>,
+        val kind: TvKind = TvKind.LIVE,
+        val seriesId: String = "",
     )
 
     private val sf = PanelScale.factor(context)
@@ -84,6 +90,8 @@ class PlusTvView(
 
     private val topBar: LinearLayout
     private val categoryRow: LinearLayout
+    private val modeRow: LinearLayout
+    private val modePills = LinkedHashMap<TvMode, TextView>()
     private val statusTv: TextView
     private val contentRow: LinearLayout
     private val channelListBox: LinearLayout
@@ -106,7 +114,9 @@ class PlusTvView(
     private var allChannels: List<TvChannel> = emptyList()
     private var shownChannels: List<TvChannel> = emptyList()
     private var epgGuide: PlusEpgEngine.Guide? = null
+    private var activeMode: TvMode = TvMode.LIVE
     private var activeCategory: String = "ALL"
+    private var searchQuery: String = ""
     private var activeChannel: TvChannel? = null
     private var activeUrlIndex: Int = 0
     private var viewMode: ViewMode = ViewMode.NORMAL
@@ -178,6 +188,7 @@ class PlusTvView(
     private val listPickedCallback: () -> Unit = { if (!destroyed) loadChannelsAsync() }
 
     init {
+        com.headqlink.unit.bridgehost.UnitHttpBridge.init(context.applicationContext)
         IptvListPickerActivity.onListPicked = listPickedCallback
         orientation = VERTICAL
         setBackgroundColor(PanelFormat.BG)
@@ -298,6 +309,26 @@ class PlusTvView(
         contentRow.addView(playerCard, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.3f).apply { marginEnd = u(12) })
 
         channelListBox = LinearLayout(context).apply { orientation = VERTICAL }
+        modeRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val modeScroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
+        modeScroll.addView(modeRow)
+        for ((mode, label) in listOf(
+            TvMode.LIVE to "📺 TV",
+            TvMode.PT to "🇵🇹 Só PT",
+            TvMode.MOVIE to "🎬 Filmes",
+            TvMode.SERIES to "🎞️ Séries",
+        )) {
+            val pill = pillBtn(label, accent = mode == activeMode) {
+                selectMode(mode)
+            }
+            modePills[mode] = pill
+            modeRow.addView(pill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = u(6) })
+        }
+        channelListBox.addView(modeScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = u(6) })
+
         statusTv = TextView(context).apply {
             text = context.getString(R.string.qu_plus_loading)
             setTextColor(PanelFormat.DIM)
@@ -324,9 +355,8 @@ class PlusTvView(
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                val q = (s ?: "").toString().trim().lowercase()
-                shownChannels = if (q.isEmpty()) allChannels else allChannels.filter { it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }
-                adapter.notifyDataSetChanged()
+                searchQuery = (s ?: "").toString().trim().lowercase()
+                applyFilter(activeCategory)
             }
         })
         channelListBox.addView(
@@ -509,6 +539,10 @@ class PlusTvView(
     }
 
     private fun startChannel(ch: TvChannel) {
+        if (ch.kind == TvKind.SERIES && ch.seriesId.isNotEmpty() && ch.urls.isEmpty()) {
+            showSeriesEpisodesDialog(ch)
+            return
+        }
         if (ch.urls.isEmpty()) return
         // Detener la radio para no solapar audios
         PlusRadioController.stopAndRelease()
@@ -791,6 +825,12 @@ class PlusTvView(
         silent: Boolean,
     ) {
         val loadedResult: M3uParseResult = try {
+            val xtreamPanel = settings.xtreamPanelUrl.trim().removeSuffix("/")
+            val xtreamUser = settings.xtreamUsername.trim()
+            val xtreamPass = settings.xtreamPassword.trim()
+            val isXtream = xtreamPanel.isNotEmpty() && xtreamUser.isNotEmpty() && xtreamPass.isNotEmpty() &&
+                customUrl.startsWith(xtreamPanel, ignoreCase = true)
+
             if (isDefaultTdt) {
                 val raw = com.headqlink.unit.bridgehost.UnitHttpBridge.get(
                     TDTCHANNELS_TV_JSON,
@@ -808,6 +848,19 @@ class PlusTvView(
                 val f = IptvListPickerActivity.localFile(context)
                 if (f.isFile) loadCustomChannelsStreaming(customUrl, localFile = f)
                 else M3uParseResult(channels = emptyList(), truncated = false, errorMsg = context.getString(R.string.qy_tv_file_gone))
+            } else if (isXtream) {
+                val apiResult = loadXtreamViaApi(xtreamPanel, xtreamUser, xtreamPass)
+                if (apiResult.channels.isNotEmpty()) {
+                    apiResult
+                } else {
+                    val m3uFallback = loadCustomChannelsStreaming(customUrl, userAgent = XTREAM_USER_AGENT)
+                    if (m3uFallback.channels.isNotEmpty()) m3uFallback
+                    else M3uParseResult(
+                        channels = emptyList(),
+                        truncated = false,
+                        errorMsg = apiResult.errorMsg ?: m3uFallback.errorMsg,
+                    )
+                }
             } else if (customUrl.startsWith("http://", ignoreCase = true) ||
                 customUrl.startsWith("https://", ignoreCase = true)
             ) {
@@ -883,6 +936,8 @@ class PlusTvView(
                 o.put("name", ch.name)
                 o.put("category", ch.category)
                 o.put("logo", ch.logo)
+                o.put("kind", ch.kind.name)
+                if (ch.seriesId.isNotEmpty()) o.put("seriesId", ch.seriesId)
                 o.put("urls", JSONArray(ch.urls))
                 arr.put(o)
             }
@@ -910,6 +965,8 @@ class PlusTvView(
                 val name = o.optString("name", "").trim().ifEmpty { "Canal" }
                 val category = o.optString("category", "TV").trim().ifEmpty { "TV" }
                 val logo = o.optString("logo", "").trim()
+                val kind = runCatching { TvKind.valueOf(o.optString("kind", "LIVE")) }.getOrDefault(TvKind.LIVE)
+                val seriesId = o.optString("seriesId", "").trim()
                 val urls = mutableListOf<String>()
                 val ua = o.optJSONArray("urls")
                 if (ua != null) {
@@ -918,13 +975,19 @@ class PlusTvView(
                         if (u.isNotEmpty()) urls.add(u)
                     }
                 }
-                if (urls.isNotEmpty()) out.add(TvChannel(name, category, logo, urls))
+                if (urls.isNotEmpty() || (kind == TvKind.SERIES && seriesId.isNotEmpty())) {
+                    out.add(TvChannel(name, category, logo, urls, kind, seriesId))
+                }
             }
             Pair(out, ts)
         }.getOrNull()
     }
 
-    private fun loadCustomChannelsStreaming(url: String, localFile: java.io.File? = null): M3uParseResult {
+    private fun loadCustomChannelsStreaming(
+        url: String,
+        localFile: java.io.File? = null,
+        userAgent: String? = null,
+    ): M3uParseResult {
         val out = ArrayList<TvChannel>()
         var isJson: Boolean? = null
         val jsonBuf = StringBuilder()
@@ -962,12 +1025,18 @@ class PlusTvView(
             } else if (!trimmed.startsWith("#") &&
                 (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true))
             ) {
+                val itemKind = when {
+                    trimmed.contains("/movie/", ignoreCase = true) -> TvKind.MOVIE
+                    trimmed.contains("/series/", ignoreCase = true) -> TvKind.SERIES
+                    else -> TvKind.LIVE
+                }
                 out.add(
                     TvChannel(
                         name = curName.ifEmpty { "Canal" },
                         category = curGroup,
                         logo = curLogo,
                         urls = listOf(trimmed),
+                        kind = itemKind,
                     )
                 )
                 curName = ""
@@ -987,16 +1056,26 @@ class PlusTvView(
         } else {
             com.headqlink.unit.bridgehost.UnitHttpBridge.streamLines(
                 urlStr = url,
-                timeoutMs = TV_REQUEST_TIMEOUT_MS,
+                timeoutMs = TV_M3U_TIMEOUT_MS,
                 maxBytes = MAX_M3U_BYTES,
+                userAgent = userAgent ?: "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 QonectaUnitPlus/0.7",
                 onLine = onLine,
             )
         }
         if (!ok) {
+            val httpCode = if (localFile == null) com.headqlink.unit.bridgehost.UnitHttpBridge.lastStreamStatus else null
+            val err = when {
+                localFile != null -> context.getString(R.string.qy_tv_read_failed)
+                httpCode == 401 || httpCode == 403 -> context.getString(R.string.qy_tv_xtream_bad_creds) + " (HTTP $httpCode)"
+                httpCode == 404 -> context.getString(R.string.qy_tv_xtream_not_found)
+                httpCode != null && httpCode >= 500 -> context.getString(R.string.qy_tv_xtream_server_error) + " (HTTP $httpCode)"
+                httpCode != null -> context.getString(R.string.qy_tv_xtream_http_error, httpCode)
+                else -> context.getString(R.string.qy_tv_url_failed)
+            }
             return M3uParseResult(
                 channels = emptyList(),
                 truncated = false,
-                errorMsg = if (localFile != null) context.getString(R.string.qy_tv_read_failed) else context.getString(R.string.qy_tv_url_failed),
+                errorMsg = err,
             )
         }
         if (isJson == true) {
@@ -1016,14 +1095,43 @@ class PlusTvView(
         )
     }
 
+    private fun selectMode(mode: TvMode) {
+        activeMode = mode
+        for ((m, pill) in modePills) {
+            val active = m == mode
+            pill.setTextColor(if (active) PanelFormat.TAB_ACTIVE_TEXT else PanelFormat.TEXT)
+            pill.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(u(18).toFloat())
+                if (active) setColor(PanelFormat.TAB_ACTIVE_BG)
+                else {
+                    setColor(PanelFormat.SURFACE_HI)
+                    setStroke(u(1).coerceAtLeast(1), PanelFormat.OUTLINE)
+                }
+            }
+        }
+        activeCategory = "ALL"
+        rebuildCategoryPills()
+        applyFilter("ALL")
+    }
+
+    private fun channelsForCurrentMode(): List<TvChannel> = when (activeMode) {
+        TvMode.LIVE -> allChannels.filter { it.kind == TvKind.LIVE }
+        TvMode.PT -> allChannels.filter {
+            it.kind == TvKind.LIVE && (PT_FILTER_RX.containsMatchIn(it.category) || PT_FILTER_RX.containsMatchIn(it.name))
+        }
+        TvMode.MOVIE -> allChannels.filter { it.kind == TvKind.MOVIE }
+        TvMode.SERIES -> allChannels.filter { it.kind == TvKind.SERIES }
+    }
+
     private fun rebuildCategoryPills() {
         categoryRow.removeAllViews()
         val cats = LinkedHashSet<String>()
         cats.add("ALL")
-        for (ch in allChannels) {
+        for (ch in channelsForCurrentMode()) {
             if (ch.category.isNotBlank()) cats.add(ch.category)
         }
-        for (cat in cats.take(25)) {
+        for (cat in cats.take(30)) {
             val label = if (cat == "ALL") context.getString(R.string.qu_plus_all) else cat
             val pill = pillBtn(label, accent = cat == activeCategory) {
                 applyFilter(cat)
@@ -1037,7 +1145,13 @@ class PlusTvView(
 
     private fun applyFilter(cat: String) {
         activeCategory = cat
-        shownChannels = if (cat == "ALL") allChannels else allChannels.filter { it.category == cat }
+        val base = channelsForCurrentMode()
+        val byCat = if (cat == "ALL") base else base.filter { it.category == cat }
+        shownChannels = if (searchQuery.isEmpty()) {
+            byCat
+        } else {
+            byCat.filter { it.name.lowercase().contains(searchQuery) || it.category.lowercase().contains(searchQuery) }
+        }
         adapter.notifyDataSetChanged()
     }
 
@@ -1172,6 +1286,7 @@ class PlusTvView(
             } else {
                 val m3uUrl = "$p/get.php?username=${URLEncoder.encode(u, "UTF-8")}&password=${URLEncoder.encode(pw, "UTF-8")}&type=m3u_plus&output=m3u8"
                 settings.customIptvUrl = m3uUrl
+                forceReload = true
                 dlgRef?.dismiss()
                 loadChannelsAsync()
             }
@@ -1195,85 +1310,224 @@ class PlusTvView(
         dlg.show()
     }
 
-    /** Obtiene la lista de canales en directo de un panel Xtream Codes mediante player_api.php. */
-    private fun fetchXtreamCodesLiveStreams() {
-        val panel = settings.xtreamPanelUrl.trim()
-        val user = settings.xtreamUsername.trim()
-        val pass = settings.xtreamPassword.trim()
-        if (panel.isEmpty() || user.isEmpty() || pass.isEmpty()) {
-            statusTv.text = context.getString(R.string.qy_tv_xtream_missing)
-            return
-        }
-        statusTv.text = context.getString(R.string.qy_tv_loading_xtream)
-        val apiUrl = if (panel.endsWith("/")) panel + "player_api.php" else panel + "/player_api.php"
-        val fullUrl = "$apiUrl?username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}&action=get_live_streams"
+    private fun xtreamGet(url: String): com.headqlink.unit.bridgehost.UnitHttpBridge.Response? =
+        runCatching {
+            com.headqlink.unit.bridgehost.UnitHttpBridge.request(
+                urlStr = url,
+                method = "GET",
+                timeoutMs = TV_REQUEST_TIMEOUT_MS,
+                userAgent = XTREAM_USER_AGENT,
+            )
+        }.getOrNull()
 
-        ioExecutor.execute {
-            val res = runCatching {
-                com.headqlink.unit.bridgehost.UnitHttpBridge.request(
-                    urlStr = fullUrl,
-                    method = "GET",
-                    timeoutMs = TV_REQUEST_TIMEOUT_MS,
-                    userAgent = XTREAM_USER_AGENT,
-                )
-            }.getOrNull()
-            val raw = res?.body
-            val httpCode = res?.status
-            val channels: List<TvChannel> = if (raw != null) parseXtreamCodesLive(raw) else emptyList()
-            mainHandler.post {
-                if (destroyed) return@post
-                if (channels.isNotEmpty()) {
-                    allChannels = channels
-                    statusTv.text = context.getString(R.string.qy_tv_count, channels.size.toString(), "Xtream Codes", "")
-                    rebuildCategoryPills()
-                    applyFilter("ALL")
-                } else {
-                    val errMsg = when {
-                        httpCode == 401 || httpCode == 403 -> context.getString(R.string.qy_tv_xtream_bad_creds)
-                        httpCode == 404 -> context.getString(R.string.qy_tv_xtream_not_found)
-                        httpCode != null && httpCode >= 500 -> context.getString(R.string.qy_tv_xtream_server_error)
-                        httpCode != null -> context.getString(R.string.qy_tv_xtream_http_error, httpCode)
-                        else -> context.getString(R.string.qy_tv_xtream_timeout)
-                    }
-                    statusTv.text = errMsg
-                    Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
-                    com.andrerinas.openheadunit.utils.AppLog.w("[QU-Tv] Xtream failed: http=$httpCode channels=0")
-                }
+    private fun parseXtreamCategories(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val map = HashMap<String, String>()
+        runCatching {
+            val arr = JSONArray(raw.trimStart('\uFEFF'))
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("category_id", "").trim()
+                val name = o.optString("category_name", "").trim()
+                if (id.isNotEmpty() && name.isNotEmpty()) map[id] = name
             }
         }
+        return map
     }
 
-    /** Parsea la respuesta JSON de `get_live_streams` de Xtream Codes en [TvChannel]. */
-    private fun parseXtreamCodesLive(raw: String): List<TvChannel> {
+    private fun loadXtreamViaApi(panel: String, user: String, pass: String): M3uParseResult {
+        val baseApi = "$panel/player_api.php?username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}"
+        val encUser = URLEncoder.encode(user, "UTF-8")
+        val encPass = URLEncoder.encode(pass, "UTF-8")
+
+        val liveRes = xtreamGet("$baseApi&action=get_live_streams")
+        val httpCode = liveRes?.status
+        val liveBody = liveRes?.body
+        if (liveBody.isNullOrBlank()) {
+            val errMsg = when {
+                httpCode == 401 || httpCode == 403 -> context.getString(R.string.qy_tv_xtream_bad_creds) + " (HTTP $httpCode)"
+                httpCode == 404 -> context.getString(R.string.qy_tv_xtream_not_found)
+                httpCode != null && httpCode >= 500 -> context.getString(R.string.qy_tv_xtream_server_error)
+                httpCode != null -> context.getString(R.string.qy_tv_xtream_http_error, httpCode)
+                else -> context.getString(R.string.qy_tv_xtream_timeout)
+            }
+            return M3uParseResult(channels = emptyList(), truncated = false, errorMsg = errMsg)
+        }
+
+        val liveCats = parseXtreamCategories(xtreamGet("$baseApi&action=get_live_categories")?.body)
         val out = ArrayList<TvChannel>()
+
+        // 1. Live TV (até 25 000)
+        var liveAdded = 0
+        parseXtreamJsonArray(liveBody)?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim().ifEmpty { continue }
+                val streamId = o.optString("stream_id", "").trim().ifEmpty { continue }
+                val catId = o.optString("category_id", "").trim()
+                val cat = liveCats[catId] ?: if (catId.isNotEmpty()) "Cat $catId" else "TV"
+                val icon = o.optString("stream_icon", "").trim()
+                val urls = listOf(
+                    "$panel/live/$encUser/$encPass/$streamId.m3u8",
+                    "$panel/live/$encUser/$encPass/$streamId.ts",
+                )
+                out.add(TvChannel(name = name, category = cat, logo = icon, urls = urls, kind = TvKind.LIVE))
+                if (++liveAdded >= 25_000) break
+            }
+        }
+
+        // 2. Filmes (VOD, até 25 000)
+        var vodAdded = 0
+        val vodCats = parseXtreamCategories(xtreamGet("$baseApi&action=get_vod_categories")?.body)
+        val vodBody = xtreamGet("$baseApi&action=get_vod_streams")?.body
+        parseXtreamJsonArray(vodBody)?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim().ifEmpty { continue }
+                val streamId = o.optString("stream_id", "").trim().ifEmpty { continue }
+                val ext = o.optString("container_extension", "mp4").trim().ifEmpty { "mp4" }
+                val catId = o.optString("category_id", "").trim()
+                val cat = vodCats[catId] ?: "Filmes"
+                val icon = o.optString("stream_icon", "").trim()
+                val playUrl = "$panel/movie/$encUser/$encPass/$streamId.$ext"
+                out.add(TvChannel(name = name, category = cat, logo = icon, urls = listOf(playUrl), kind = TvKind.MOVIE))
+                if (++vodAdded >= 25_000) break
+            }
+        }
+
+        // 3. Séries (até 15 000)
+        var seriesAdded = 0
+        val seriesCats = parseXtreamCategories(xtreamGet("$baseApi&action=get_series_categories")?.body)
+        val seriesBody = xtreamGet("$baseApi&action=get_series")?.body
+        parseXtreamJsonArray(seriesBody)?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim().ifEmpty { continue }
+                val sid = o.optString("series_id", "").trim().ifEmpty { continue }
+                val catId = o.optString("category_id", "").trim()
+                val cat = seriesCats[catId] ?: "Séries"
+                val icon = o.optString("cover", "").trim()
+                out.add(TvChannel(name = name, category = cat, logo = icon, urls = emptyList(), kind = TvKind.SERIES, seriesId = sid))
+                if (++seriesAdded >= 15_000) break
+            }
+        }
+
+        return M3uParseResult(
+            channels = out,
+            truncated = out.size >= MAX_M3U_CHANNELS,
+            isJson = true,
+            errorMsg = if (out.isEmpty()) context.getString(R.string.qy_tv_xtream_failed) else null,
+        )
+    }
+
+    private fun parseXtreamJsonArray(raw: String?): JSONArray? {
+        if (raw.isNullOrBlank()) return null
         return runCatching {
-            val parsed = JSONTokener(raw).nextValue()
-            val streams = when (parsed) {
-                is JSONObject -> {
-                    val js = parsed.optJSONArray("js")
-                    if (js != null) js else parsed.optJSONArray("streams") ?: parsed.optJSONArray("data") ?: return@runCatching emptyList()
-                }
+            val parsed = JSONTokener(raw.trimStart('\uFEFF')).nextValue()
+            when (parsed) {
                 is JSONArray -> parsed
-                else -> return@runCatching emptyList()
+                is JSONObject -> parsed.optJSONArray("js") ?: parsed.optJSONArray("streams") ?: parsed.optJSONArray("data")
+                else -> null
             }
-            for (i in 0 until streams.length()) {
-                val obj = streams.optJSONObject(i) ?: continue
-                val name = obj.optString("name", "").trim().ifEmpty { "Canal" }
-                val num = obj.optString("num", "").trim()
-                val fullName = if (num.isNotEmpty()) "$num - $name" else name
-                val catId = obj.optString("category_id", "").trim()
-                val category = if (catId.isNotEmpty()) "Cat $catId" else "TV"
-                val icon = obj.optString("stream_icon", "").trim()
-                val streamId = obj.optString("stream_id", "").trim()
-                val streamType = obj.optString("stream_type", "").trim()
-                val panelBase = settings.xtreamPanelUrl.trim().removeSuffix("/")
-                val playUrl = if (streamId.isNotEmpty()) "$panelBase/live/${settings.xtreamUsername.trim()}/${settings.xtreamPassword.trim()}/$streamId.m3u8" else ""
-                val urls = if (playUrl.isNotEmpty()) listOf(playUrl) else extractChannelUrls(obj).takeIf { it.isNotEmpty() } ?: emptyList()
-                if (urls.isEmpty()) continue
-                out.add(TvChannel(name = fullName, category = category, logo = icon, urls = urls))
+        }.getOrNull()
+    }
+
+    private fun showSeriesEpisodesDialog(series: TvChannel) {
+        val panel = settings.xtreamPanelUrl.trim().removeSuffix("/")
+        val user = settings.xtreamUsername.trim()
+        val pass = settings.xtreamPassword.trim()
+        if (panel.isEmpty() || user.isEmpty() || pass.isEmpty()) return
+
+        Toast.makeText(context, "🎞️ A carregar episódios de ${series.name}…", Toast.LENGTH_SHORT).show()
+        val encUser = URLEncoder.encode(user, "UTF-8")
+        val encPass = URLEncoder.encode(pass, "UTF-8")
+        val url = "$panel/player_api.php?username=$encUser&password=$encPass&action=get_series_info&series_id=${URLEncoder.encode(series.seriesId, "UTF-8")}"
+
+        ioExecutor.execute {
+            val raw = xtreamGet(url)?.body
+            val episodes = ArrayList<Pair<String, String>>()
+            if (!raw.isNullOrBlank()) {
+                runCatching {
+                    val root = JSONObject(raw.trimStart('\uFEFF'))
+                    val epsObj = root.optJSONObject("episodes")
+                    if (epsObj != null) {
+                        val seasonKeys = ArrayList<String>()
+                        val it = epsObj.keys()
+                        while (it.hasNext()) seasonKeys.add(it.next())
+                        seasonKeys.sortBy { it.toIntOrNull() ?: 999 }
+                        for (sk in seasonKeys) {
+                            val arr = epsObj.optJSONArray(sk) ?: continue
+                            for (i in 0 until arr.length()) {
+                                val ep = arr.optJSONObject(i) ?: continue
+                                val id = ep.optString("id", "").trim().ifEmpty { continue }
+                                val epNum = ep.optString("episode_num", "${i + 1}").trim()
+                                val title = ep.optString("title", "Episódio $epNum").trim()
+                                val ext = ep.optString("container_extension", "mp4").trim().ifEmpty { "mp4" }
+                                val playUrl = "$panel/series/$encUser/$encPass/$id.$ext"
+                                episodes.add("T$sk · E$epNum — $title" to playUrl)
+                            }
+                        }
+                    }
+                }
             }
-            out
-        }.getOrDefault(emptyList())
+            mainHandler.post {
+                if (destroyed) return@post
+                if (episodes.isEmpty()) {
+                    Toast.makeText(context, "Sem episódios disponíveis para ${series.name}", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                val sf = PanelScale.factor(context)
+                fun px(v: Int): Int = (v * sf).roundToInt()
+                val box = LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    setPadding(px(20), px(16), px(20), px(14))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = PanelLook.corner(px(18).toFloat())
+                        setColor(PanelFormat.SURFACE)
+                        setStroke(px(1).coerceAtLeast(1), PanelFormat.OUTLINE)
+                    }
+                }
+                box.addView(TextView(context).apply {
+                    text = "🎞️ ${series.name}"
+                    setTextColor(PanelFormat.TEXT)
+                    setScaledTextSize(sf, 18f)
+                    typeface = com.headqlink.unit.look.QFonts.create("sans-serif-medium", Typeface.BOLD)
+                    setPadding(0, 0, 0, px(10))
+                })
+                val listCol = LinearLayout(context).apply { orientation = VERTICAL }
+                var dlgRef: AlertDialog? = null
+                for ((epLabel, epUrl) in episodes.take(150)) {
+                    listCol.addView(
+                        pillBtn(epLabel, accent = false) {
+                            dlgRef?.dismiss()
+                            val epCh = TvChannel(
+                                name = "${series.name} · $epLabel",
+                                category = series.category,
+                                logo = series.logo,
+                                urls = listOf(epUrl),
+                                kind = TvKind.SERIES,
+                                seriesId = series.seriesId,
+                            )
+                            PlusRadioController.stopAndRelease()
+                            activeChannel = epCh
+                            activeUrlIndex = 0
+                            hasUnsupportedAudioOnly = false
+                            updatePlayerOverlayTitle(epCh, ready = false)
+                            playUrl(epUrl)
+                        },
+                        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(6) },
+                    )
+                }
+                val scroll = android.widget.ScrollView(context).apply { addView(listCol) }
+                box.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, px(280)).apply { bottomMargin = px(8) })
+                box.addView(pillBtn(context.getString(R.string.qy_close), accent = false) { dlgRef?.dismiss() })
+                val dlg = AlertDialog.Builder(context).setView(box).create()
+                dlgRef = dlg
+                dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+                dlg.show()
+            }
+        }
     }
 
     private inner class ChannelVH(val root: LinearLayout) : RecyclerView.ViewHolder(root) {
@@ -1381,13 +1635,19 @@ class PlusTvView(
     companion object {
         private const val OVERLAY_AUTO_HIDE_MS = 4000L
         const val TDTCHANNELS_TV_JSON = "https://www.tdtchannels.com/lists/tv.json"
-        const val MAX_M3U_CHANNELS = 10000
-        const val MAX_M3U_BYTES = 64L * 1024L * 1024L
+        const val MAX_M3U_CHANNELS = 50000
+        const val MAX_M3U_BYTES = 128L * 1024L * 1024L
         const val TV_REQUEST_TIMEOUT_MS = 35_000
+        const val TV_M3U_TIMEOUT_MS = 45_000
         const val XTREAM_USER_AGENT = "IPTVSmartersPro/1.0"
         const val TV_CACHE_AGE_MS = 6L * 60 * 60 * 1000
         const val CACHE_FILE_TDT = "qu_tv_tdt_cache.json"
         const val CACHE_FILE_M3U = "qu_tv_m3u_cache.json"
+
+        private val PT_FILTER_RX = Regex(
+            """(?:\bPT\b|PORTUGAL|PORTUGU|^PT[\s|:/_-]|[\s|:/_-]PT\b|\bNOS\b|\bMEO\b|VODAFONE|\bRTP\b|\bSIC\b|\bTVI\b|SPORT\s*TV|ELEVEN|DAZN\s*PT|CMTV|CNN\s*PT|PORTO\s*CANAL|\bBTV\b|CANAL\s*11|TVCINE|AXN\s*PT|FOX\s*PT|HOLLYWOOD\s*PT)""",
+            RegexOption.IGNORE_CASE,
+        )
 
         private val NON_PLAYABLE_FORMATS = setOf(
             "web", "html", "webpage", "youtube", "twitch", "iframe", "embed", "dailymotion",
