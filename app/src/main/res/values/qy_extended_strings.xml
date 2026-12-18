@@ -67,7 +67,6 @@
     <string name="qy_tv_xtream_server_error">Error del servidor Xtream Codes</string>
     <string name="qy_tv_xtream_http_error">Error HTTP %1$d en Xtream Codes</string>
     <string name="qy_tv_xtream_timeout">Timeout o sin conexión a Xtream Codes</string>
-    <string name="qu_plus_tv_custom_title">Mi lista de canales TV</string>
     <string name="qy_g2048_status">⚡ 2048 EV · Points: %1$s · Best: %2$s · Swipe in any direction</string>
     <string name="qy_mem_start">🧠 C10 memory · Find the 8 EV pairs · Moves: 0</string>
     <string name="qy_mem_done">🏆 Done in %1$s moves!</string>
