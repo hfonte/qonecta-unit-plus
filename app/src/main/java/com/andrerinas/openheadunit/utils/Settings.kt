@@ -583,6 +583,11 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("qu-plus-route-overlay-enabled", true)
         set(value) { prefs.edit().putBoolean("qu-plus-route-overlay-enabled", value).apply() }
 
+    /** Enviar automáticamente la ruta calculada al móvil (Companion → Google Maps/Waze) al iniciar la navegación EV. */
+    var autoSendRouteToPhone: Boolean
+        get() = prefs.getBoolean("qu-plus-auto-send-route-to-phone", true)
+        set(value) { prefs.edit().putBoolean("qu-plus-auto-send-route-to-phone", value).apply() }
+
     /** Usar el móvil emparejado con Qonecta Companion como puente de datos HTTP cuando el coche no tiene Internet. */
     var companionDataProxyEnabled: Boolean
         get() = prefs.getBoolean("qu-companion-data-proxy", true)

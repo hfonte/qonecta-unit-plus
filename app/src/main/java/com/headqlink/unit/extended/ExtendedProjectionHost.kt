@@ -2,10 +2,15 @@ package com.headqlink.unit.extended
 
 import android.os.Handler
 import android.os.Looper
+import android.app.AlertDialog
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -18,11 +23,16 @@ import com.andrerinas.openheadunit.connection.CommManager
 import com.andrerinas.openheadunit.decoder.VideoDecoder
 import com.andrerinas.openheadunit.utils.AppLog
 import com.andrerinas.openheadunit.utils.HeadUnitScreenConfig
+import com.andrerinas.openheadunit.utils.QrCodeGenerator
 import com.andrerinas.openheadunit.utils.Settings
 import com.andrerinas.openheadunit.view.ProjectionViewScaler
 import com.headqlink.unit.bridgehost.CompanionBridgeHost
+import com.headqlink.unit.extended.PanelFormat
+import com.headqlink.unit.extended.PanelLook
+import com.headqlink.unit.extended.PanelScale.setScaledTextSize
 import com.headqlink.unit.extended.plus.PlusRadioController
 import com.headqlink.unit.extended.plus.PlusSettingsView
+import com.headqlink.unit.look.QFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -229,6 +239,10 @@ class ExtendedProjectionHost(
                     val active = ActiveEvRouteBus.state.value ?: return
                     val navApp = settings.preferredNavApp
                     val appLabel = if (navApp == "waze") "Waze" else "Google Maps"
+                    if (settings.isCarPlayMode) {
+                        showQrCodeForRoute(active.destNavPoint, active.viaNavPoints)
+                        return
+                    }
                     if (!CompanionBridgeHost.isConnected) {
                         Toast.makeText(
                             context,
@@ -1143,6 +1157,10 @@ class ExtendedProjectionHost(
     private fun sendChargerToNav(charger: EvRouteEngine.ChargerStop) {
         val navApp = settings.preferredNavApp
         val appLabel = if (navApp == "waze") "Waze" else "Google Maps"
+        if (settings.isCarPlayMode) {
+            showQrCodeForRoute(com.headqlink.unit.bridge.NavPoint(charger.lat, charger.lon, charger.name), emptyList())
+            return
+        }
         if (!CompanionBridgeHost.isConnected) {
             Toast.makeText(context, context.getString(R.string.qy_route_connect, appLabel), Toast.LENGTH_LONG).show()
             return
@@ -1162,6 +1180,94 @@ class ExtendedProjectionHost(
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
+
+    private fun showQrCodeForRoute(dest: com.headqlink.unit.bridge.NavPoint, via: List<com.headqlink.unit.bridge.NavPoint>) {
+        val sf = com.headqlink.unit.extended.PanelScale.factor(context)
+        fun px(v: Int): Int = (v * sf).roundToInt()
+
+        val mapsUrl = StringBuilder("https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lon}&travelmode=driving")
+        if (via.isNotEmpty()) {
+            mapsUrl.append("&waypoints=")
+            mapsUrl.append(via.map { "${it.lat},${it.lon}" }.joinToString("|"))
+        }
+        val urlStr = mapsUrl.toString()
+
+        val qrBitmap = QrCodeGenerator.generateQrCode(urlStr, px(400))
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(22), px(20), px(22), px(18))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(px(20).toFloat())
+                setColor(PanelFormat.SURFACE)
+                setStroke(px(1).coerceAtLeast(1), PanelFormat.OUTLINE)
+            }
+        }
+        box.addView(
+            TextView(context).apply {
+                text = context.getString(R.string.qu_plus_carplay_scan_qr)
+                setTextColor(PanelFormat.TEXT)
+                setScaledTextSize(sf, 17f)
+                typeface = QFonts.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(14) },
+        )
+        if (qrBitmap != null) {
+            val qrImg = ImageView(context).apply { setImageBitmap(qrBitmap) }
+            box.addView(qrImg, LinearLayout.LayoutParams(px(260), px(260)).apply {
+                gravity = Gravity.CENTER
+                topMargin = px(4)
+                bottomMargin = px(14)
+            })
+        }
+        box.addView(
+            TextView(context).apply {
+                text = urlStr.take(120)
+                setTextColor(PanelFormat.MUTED)
+                setScaledTextSize(sf, 11f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(14) },
+        )
+        box.addView(
+            pillBtn(context.getString(android.R.string.ok), accent = true) { /* dismiss */ },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(4)
+                bottomMargin = px(4)
+            },
+        )
+
+        val dlg = AlertDialog.Builder(context).setView(box).create()
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val okView = box.getChildAt(box.childCount - 1)
+        okView.setOnClickListener { dlg.dismiss() }
+        dlg.show()
+    }
+
+    private fun pillBtn(label: String, accent: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = label
+        setTextColor(if (accent) PanelFormat.ACCENT else PanelFormat.TEXT)
+        setScaledTextSize(sfForUi(), 14f)
+        typeface = QFonts.create("sans-serif-medium", Typeface.BOLD)
+        gravity = Gravity.CENTER
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = PanelLook.corner(16f)
+            setColor(if (accent) PanelFormat.ACCENT else PanelFormat.SURFACE)
+            setStroke(1, PanelFormat.OUTLINE)
+        }
+        background = bg
+        paddingTop = (8f * sfForUi()).roundToInt()
+        paddingBottom = (8f * sfForUi()).roundToInt()
+        paddingStart = (16f * sfForUi()).roundToInt()
+        paddingEnd = (16f * sfForUi()).roundToInt()
+        setOnClickListener { onClick() }
+    }
+
+    private fun sfForUi(): Float = com.headqlink.unit.extended.PanelScale.factor(context)
 
     /** Top-left of the Android Auto side, under the trip card when both would overlap. */
     private fun updateLowSocBounds() {

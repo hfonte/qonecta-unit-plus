@@ -1,6 +1,7 @@
 package com.headqlink.unit.extended
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -22,18 +23,23 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.andrerinas.openheadunit.R
+import com.andrerinas.openheadunit.utils.QrCodeGenerator
 import com.andrerinas.openheadunit.utils.Settings
 import com.headqlink.unit.bridge.NavPoint
 import com.headqlink.unit.bridge.ShareLocationParser
 import com.headqlink.unit.bridgehost.CompanionBridgeHost
+import com.headqlink.unit.extended.PanelFormat
+import com.headqlink.unit.extended.PanelLook
 import com.headqlink.unit.extended.PanelScale.setScaledTextSize
 import com.headqlink.unit.extended.plus.PlusDgtTrafficEngine
 import com.headqlink.unit.extended.plus.PlusWeatherBus
+import com.headqlink.unit.look.QFonts
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.DateFormat
@@ -191,6 +197,10 @@ class CarRouteTabView(
     private var autoRecalculating = false
     private var idleMapCentered = false
     private var destroyed = false
+    /** Evita re-enviar la ruta al móvil en cada recálculo por cambio de SoC. */
+    private var hasAutoSentRoute = false
+    /** Evita disparar auto-llegada más de una vez por ruta. */
+    private var hasArrived = false
 
     private fun tr(es: String, en: String, de: String, it: String = en, pt: String = en, zh: String = en): String =
         ExtendedI18n.tr(context, es, en, de, it, pt, zh)
@@ -823,8 +833,37 @@ class CarRouteTabView(
                 kpiEtaVal.text = timeFmt.format(etaDate)
                 kpiEtaSub.text = ActiveEvRouteBus.formatEta(live.remainingMin)
                 maybeAutoRecalculateOffRoute(snap, plan, live)
+                if (!hasArrived) checkAutoArrival(snap, plan, live)
             }
         }
+    }
+
+    private fun checkAutoArrival(
+        snap: SafeLeapBatteryProbe.VehicleSnapshot,
+        plan: EvRouteEngine.RoutePlan,
+        live: ActiveEvRouteBus.LiveProgress,
+    ) {
+        val remainingKm = live.remainingKm
+        val drivenKm = live.drivenKm
+        val speedKmh = snap.speedKmh
+        val totalKm = plan.distanceKm
+        val atDest = remainingKm <= 0.25 && (drivenKm >= 0.5 || totalKm <= 1.0) && speedKmh <= 12.0
+        if (!atDest || hasArrived) return
+        hasArrived = true
+        mainHandler.postDelayed({
+            Toast.makeText(
+                context,
+                tr(
+                    "🏁 Has llegado a tu destino",
+                    "🏁 You have arrived at your destination",
+                    "🏁 Sie haben Ihr Ziel erreicht",
+                    "🏁 Sei arrivato a destinazione",
+                    "🏁 Chegou ao seu destino",
+                ),
+                Toast.LENGTH_SHORT,
+            ).show()
+            clearActiveRoute()
+        }, 4_000L)
     }
 
     private fun maybeAutoRecalculateOffRoute(
@@ -972,9 +1011,12 @@ class CarRouteTabView(
 
     private fun refreshNavAppUi() {
         val carPlay = settings.isCarPlayMode
-        navAppBar.visibility = if (carPlay) View.GONE else View.VISIBLE
-        goMapsPill.visibility = if (carPlay) View.GONE else View.VISIBLE
-        if (carPlay) return
+        navAppBar.visibility = View.VISIBLE
+        goMapsPill.visibility = View.VISIBLE
+        if (carPlay) {
+            navStatusTv.text = tr("🍎 CarPlay activa · usa el iPhone para navegar", "🍎 CarPlay active · use iPhone to navigate", "🍎 CarPlay aktiv · iPhone zur Navigation nutzen", "🍎 CarPlay attivo · usa iPhone per navigare", "🍎 CarPlay ativo · use o iPhone para navegar")
+            return
+        }
         val isWaze = settings.preferredNavApp == "waze"
         styleFilterChip(navMapsPill, !isWaze)
         styleFilterChip(navWazePill, isWaze)
@@ -3065,6 +3107,12 @@ class CarRouteTabView(
         refreshNavAppUi()
         updateSaveFavRouteButton(plan)
 
+        // Auto-envío de ruta al móvil (Android Auto / CarPlay) si está habilitado y Companion conectado.
+        if (settings.autoSendRouteToPhone && CompanionBridgeHost.isConnected && !hasAutoSentRoute) {
+            hasAutoSentRoute = true
+            sendCurrentRouteToMaps()
+        }
+
         val socNow = if (lastSnapshot?.hasBatteryData == true) lastSnapshot!!.socPct else plan.startSocPct
         elevationChart.setPlan(plan, socNow, live?.drivenKm ?: 0.0)
         pushMapData(EvRouteEngine.toMapJson(plan))
@@ -3101,6 +3149,8 @@ class CarRouteTabView(
         searchingStatus = null
         showMapMode = false
         idleMapCentered = false
+        hasAutoSentRoute = false
+        hasArrived = false
         ActiveEvRouteBus.clear()
         renderIdleState(lastSnapshot)
     }
@@ -3184,7 +3234,79 @@ class CarRouteTabView(
         val dest = NavPoint(lastPt.lat, lastPt.lon, plan.destName)
         val stops = plan.selectedStops.ifEmpty { listOfNotNull(plan.recommendedStop) }
         val via = stops.map { NavPoint(it.lat, it.lon, it.name) }
+        if (settings.isCarPlayMode) {
+            showQrCodeForRoute(dest, via)
+            return
+        }
         sendPointToMaps(dest, via)
+    }
+
+    /** Muestra un diálogo con QR code para que el iPhone (CarPlay) escanee y abra la ruta en Maps. */
+    private fun showQrCodeForRoute(dest: NavPoint, via: List<NavPoint>) {
+        val mapsUrl = StringBuilder("https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lon}&travelmode=driving")
+        if (via.isNotEmpty()) {
+            mapsUrl.append("&waypoints=")
+            mapsUrl.append(via.map { "${it.lat},${it.lon}" }.joinToString("|"))
+        }
+        val urlStr = mapsUrl.toString()
+        val sf = PanelScale.factor(context)
+        fun px(v: Int): Int = (v * sf).roundToInt()
+
+        val qrBitmap = com.andrerinas.openheadunit.utils.QrCodeGenerator.generateQrCode(urlStr, px(400))
+        val box = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(px(22), px(20), px(22), px(18))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = PanelLook.corner(px(20).toFloat())
+                setColor(PanelFormat.SURFACE)
+                setStroke(px(1).coerceAtLeast(1), PanelFormat.OUTLINE)
+            }
+        }
+        box.addView(
+            TextView(context).apply {
+                text = tr("📱 Escanea con el iPhone para abrir en Maps", "📱 Scan with iPhone to open in Maps", "📱 Mit iPhone scannen, um in Maps zu öffnen", "📱 Scansiona con iPhone per aprire in Maps", "📱 Digitalize com o iPhone para abrir no Maps")
+                setTextColor(PanelFormat.TEXT)
+                setScaledTextSize(sf, 17f)
+                typeface = com.headqlink.unit.look.QFonts.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+            },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(14) },
+        )
+        if (qrBitmap != null) {
+            val qrImg = ImageView(context).apply {
+                setImageBitmap(qrBitmap)
+            }
+            box.addView(qrImg, LinearLayout.LayoutParams(px(260), px(260)).apply {
+                gravity = Gravity.CENTER
+                topMargin = px(4)
+                bottomMargin = px(14)
+            })
+        }
+        box.addView(
+            TextView(context).apply {
+                text = urlStr.take(120)
+                setTextColor(PanelFormat.MUTED)
+                setScaledTextSize(sf, 11f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+            },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(14) },
+        )
+        box.addView(
+            pillBtn(context.getString(android.R.string.ok), accent = true) { /* dismiss */ },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(4)
+                bottomMargin = px(4)
+            },
+        )
+
+        val dlg = AlertDialog.Builder(context).setView(box).create()
+        dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val okView = box.getChildAt(box.childCount - 1)
+        okView.setOnClickListener { dlg.dismiss() }
+        dlg.show()
     }
 
     private fun sendPointToMaps(dest: NavPoint, via: List<NavPoint> = emptyList()) {
@@ -3483,5 +3605,25 @@ class CarRouteTabView(
             paint.color = PanelFormat.SURFACE
             canvas.drawCircle(px, py, pinR * 0.42f, paint)
         }
+    }
+
+    private fun pillBtn(label: String, accent: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
+        text = label
+        setTextColor(if (accent) PanelFormat.ACCENT else PanelFormat.TEXT)
+        setScaledTextSize(sf, 14f)
+        typeface = QFonts.create("sans-serif-medium", Typeface.BOLD)
+        gravity = Gravity.CENTER
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = PanelLook.corner(16f)
+            setColor(if (accent) PanelFormat.ACCENT else PanelFormat.SURFACE)
+            setStroke(1, PanelFormat.OUTLINE)
+        }
+        background = bg
+        paddingTop = (8f * sf).roundToInt()
+        paddingBottom = (8f * sf).roundToInt()
+        paddingStart = (16f * sf).roundToInt()
+        paddingEnd = (16f * sf).roundToInt()
+        setOnClickListener { onClick() }
     }
 }

@@ -46,6 +46,10 @@ import com.headqlink.unit.extended.SafeLeapBatteryProbe
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileReader
+import java.io.FileWriter
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
@@ -110,6 +114,11 @@ class PlusTvView(
     private var destroyed: Boolean = false
     private var lastIsMoving: Boolean = false
     private var savedPlayerCardBg: Drawable? = null
+    /** Caché en disco: última lista cargada y su marca de tiempo (ms). */
+    private var cachedChannels: List<TvChannel>? = null
+    private var cachedChannelsTs: Long = 0L
+    private var cachedSource: String? = null
+    private var forceReload: Boolean = false
     private val hideOverlayRunnable = Runnable {
         // Nothing playing: the empty player ignores taps, so hiding the bar would leave no way out (#121).
         if (!destroyed && viewMode == ViewMode.TRUE_FULLSCREEN && exoPlayer?.currentMediaItem != null) {
@@ -193,6 +202,16 @@ class PlusTvView(
 
         val xtreamBtn = pillBtn("📺 Xtream", accent = false) { showXtreamCodesDialog() }
         topBar.addView(xtreamBtn)
+        val reloadBtn = pillBtn("↻", accent = false) {
+            forceReload = true
+            loadChannelsAsync()
+        }.apply {
+            setTextColor(PanelFormat.ACCENT)
+            typeface = com.headqlink.unit.look.QFonts.create("sans-serif-medium", Typeface.BOLD)
+            setScaledTextSize(sf, 15f)
+            setPadding(u(12), u(8), u(12), u(8))
+        }
+        topBar.addView(reloadBtn)
         addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = u(8) })
 
         // Aviso discreto si el coche está en marcha
@@ -720,79 +739,189 @@ class PlusTvView(
         val customUrl = settings.customIptvUrl.trim()
         val isDefaultTdt = customUrl.isBlank() || customUrl.equals(TDTCHANNELS_TV_JSON, ignoreCase = true)
         val defaultCountry = if (java.util.Locale.getDefault().language.equals("es", ignoreCase = true)) "Spain" else null
+        val cacheKey = if (isDefaultTdt) TDTCHANNELS_TV_JSON else customUrl
         statusTv.text = context.getString(R.string.qu_plus_loading)
-        ioExecutor.execute {
-            val loadedResult: M3uParseResult = try {
-                if (isDefaultTdt) {
-                    val raw = com.headqlink.unit.bridgehost.UnitHttpBridge.get(TDTCHANNELS_TV_JSON, timeoutMs = 15_000)
-                    val parsedList = if (raw != null) parseTdtChannelsJson(raw, countryFilter = defaultCountry) else emptyList()
-                    // TDTChannels is the Spanish TDT list: the official live pages of Antena 3, Cuatro, Telecinco and laSexta always go after La 2.
-                    val list = if (parsedList.isNotEmpty()) withOfficialWebChannels(parsedList) else parsedList
-                    M3uParseResult(
-                        channels = list,
-                        truncated = false,
-                        isJson = true,
-                        errorMsg = if (list.isEmpty()) context.getString(R.string.qy_tv_dl_failed) else null,
-                    )
-                } else if (customUrl.startsWith(IptvListPickerActivity.LOCAL_PREFIX)) {
-                    val f = IptvListPickerActivity.localFile(context)
-                    if (f.isFile) loadCustomChannelsStreaming(customUrl, localFile = f)
-                    else M3uParseResult(channels = emptyList(), truncated = false, errorMsg = context.getString(R.string.qy_tv_file_gone))
-                } else if (customUrl.startsWith("http://", ignoreCase = true) ||
-                    customUrl.startsWith("https://", ignoreCase = true)
-                ) {
-                    loadCustomChannelsStreaming(customUrl)
-                } else {
-                    M3uParseResult(channels = emptyList(), truncated = false, errorMsg = context.getString(R.string.qy_tv_bad_url))
+
+        // Caché en disco: usa la copia guardada si no se pidió recarga forzada y aún está vigente.
+        if (!forceReload && cachedChannels != null && cachedSource == cacheKey &&
+            System.currentTimeMillis() - cachedChannelsTs < TV_CACHE_AGE_MS) {
+            val list = cachedChannels!!
+            allChannels = list
+            val srcLabel = if (isDefaultTdt) "TDTChannels (caché)" else "🌐 (caché)"
+            statusTv.text = context.getString(R.string.qy_tv_count, list.size.toString(), srcLabel, "")
+            rebuildCategoryPills()
+            applyFilter("ALL")
+            // Refresca silenciosamente en segundo plano sin sobrescribir la UI aún.
+            ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = false, silent = true) }
+            forceReload = false
+            return
+        }
+        // Intenta caché en disco si no hay en memoria.
+        if (!forceReload) {
+            loadCacheFromDisk(cacheKey)?.let { (list, ts) ->
+                allChannels = list
+                cachedChannels = list
+                cachedChannelsTs = ts
+                cachedSource = cacheKey
+                val srcLabel = if (isDefaultTdt) "TDTChannels (caché)" else "🌐 (caché)"
+                mainHandler.post {
+                    if (destroyed) return@post
+                    statusTv.text = context.getString(R.string.qy_tv_count, list.size.toString(), srcLabel, "")
+                    rebuildCategoryPills()
+                    applyFilter("ALL")
                 }
-            } catch (_: Throwable) {
-                M3uParseResult(channels = emptyList(), truncated = false)
+                // Refresca silenciosamente en segundo plano.
+                ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = false, silent = true) }
+                forceReload = false
+                return
             }
-            mainHandler.post {
-                if (destroyed) return@post
-                val loaded = loadedResult.channels
-                if (loaded.isNotEmpty()) {
-                    allChannels = loaded
-                    val kind = if (loadedResult.isJson) "JSON" else "M3U"
-                    val srcTag = when {
-                        isDefaultTdt && defaultCountry != null -> "TDTChannels ES"
-                        isDefaultTdt -> "TDTChannels"
-                        // Name the user's own file, so it is obvious their list is the one in use.
-                        customUrl.startsWith(IptvListPickerActivity.LOCAL_PREFIX) ->
-                            "📄 ${customUrl.removePrefix(IptvListPickerActivity.LOCAL_PREFIX)} ($kind)"
-                        else -> "🌐 $kind"
-                    }
-                    val capNote = if (loadedResult.truncated) context.getString(R.string.qy_tv_cap, MAX_M3U_CHANNELS.toString()) else ""
+        }
+
+        ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = forceReload, silent = false) }
+        forceReload = false
+    }
+
+    /** Descarga la lista de canales desde la red (o archivo local) y, si tiene éxito, guarda en caché. */
+    private fun loadChannelsFromNetwork(
+        cacheKey: String,
+        isDefaultTdt: Boolean,
+        defaultCountry: String?,
+        customUrl: String,
+        forceReload: Boolean,
+        silent: Boolean,
+    ) {
+        val loadedResult: M3uParseResult = try {
+            if (isDefaultTdt) {
+                val raw = com.headqlink.unit.bridgehost.UnitHttpBridge.get(
+                    TDTCHANNELS_TV_JSON,
+                    timeoutMs = TV_REQUEST_TIMEOUT_MS,
+                )
+                val parsedList = if (raw != null) parseTdtChannelsJson(raw, countryFilter = defaultCountry) else emptyList()
+                val list = if (parsedList.isNotEmpty()) withOfficialWebChannels(parsedList) else parsedList
+                M3uParseResult(
+                    channels = list,
+                    truncated = false,
+                    isJson = true,
+                    errorMsg = if (list.isEmpty()) context.getString(R.string.qy_tv_dl_failed) else null,
+                )
+            } else if (customUrl.startsWith(IptvListPickerActivity.LOCAL_PREFIX)) {
+                val f = IptvListPickerActivity.localFile(context)
+                if (f.isFile) loadCustomChannelsStreaming(customUrl, localFile = f)
+                else M3uParseResult(channels = emptyList(), truncated = false, errorMsg = context.getString(R.string.qy_tv_file_gone))
+            } else if (customUrl.startsWith("http://", ignoreCase = true) ||
+                customUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                loadCustomChannelsStreaming(customUrl)
+            } else {
+                M3uParseResult(channels = emptyList(), truncated = false, errorMsg = context.getString(R.string.qy_tv_bad_url))
+            }
+        } catch (_: Throwable) {
+            M3uParseResult(channels = emptyList(), truncated = false)
+        }
+        mainHandler.post {
+            if (destroyed) return@post
+            val loaded = loadedResult.channels
+            if (loaded.isNotEmpty()) {
+                allChannels = loaded
+                cachedChannels = loaded
+                cachedChannelsTs = System.currentTimeMillis()
+                cachedSource = cacheKey
+                saveCacheToDisk(loaded, cacheKey)
+                val kind = if (loadedResult.isJson) "JSON" else "M3U"
+                val srcTag = when {
+                    isDefaultTdt && defaultCountry != null -> "TDTChannels ES"
+                    isDefaultTdt -> "TDTChannels"
+                    customUrl.startsWith(IptvListPickerActivity.LOCAL_PREFIX) ->
+                        "📄 ${customUrl.removePrefix(IptvListPickerActivity.LOCAL_PREFIX)} ($kind)"
+                    else -> "🌐 $kind"
+                }
+                val capNote = if (loadedResult.truncated) context.getString(R.string.qy_tv_cap, MAX_M3U_CHANNELS.toString()) else ""
+                if (!silent) {
                     statusTv.text = context.getString(R.string.qy_tv_count, loaded.size.toString(), srcTag, capNote)
                     com.andrerinas.openheadunit.utils.AppLog.i(
                         "[QU-Tv] channel list loaded: ${loaded.size} channels · " +
                             (if (isDefaultTdt) "default TDTChannels" else if (customUrl.startsWith(IptvListPickerActivity.LOCAL_PREFIX)) "user file $kind" else "user URL $kind") +
                             (if (loadedResult.truncated) " · truncated" else ""),
                     )
-                    rebuildCategoryPills()
-                    applyFilter("ALL")
-                } else if (!isDefaultTdt && customUrl.isNotBlank()) {
-                    val reason = loadedResult.errorMsg ?: context.getString(R.string.qy_tv_no_valid)
+                }
+                rebuildCategoryPills()
+                applyFilter("ALL")
+            } else if (!isDefaultTdt && customUrl.isNotBlank()) {
+                val reason = loadedResult.errorMsg ?: context.getString(R.string.qy_tv_no_valid)
+                if (!silent) {
                     statusTv.text = context.getString(R.string.qy_tv_list_error, reason, allChannels.size.toString())
                     Toast.makeText(context, context.getString(R.string.qy_tv_load_failed, reason), Toast.LENGTH_LONG).show()
                     com.andrerinas.openheadunit.utils.AppLog.w("[QU-Tv] user channel list failed: $reason")
-                } else {
-                    statusTv.text = context.getString(R.string.qy_tv_ready, allChannels.size.toString())
                 }
+            } else if (!silent) {
+                statusTv.text = context.getString(R.string.qy_tv_ready, allChannels.size.toString())
             }
         }
         // Cargar guía EPG XMLTV de TDTChannels en paralelo (caché en disco 6 h) sin esperar a tv.json
-        ioExecutor.execute {
-            val guide = runCatching { PlusEpgEngine.load(context) }.getOrNull()
-            if (guide != null) {
-                mainHandler.post {
-                    if (destroyed) return@post
-                    epgGuide = guide
-                    activeChannel?.let { updatePlayerOverlayTitle(it, ready = exoPlayer?.playbackState == Player.STATE_READY) }
-                    adapter.notifyDataSetChanged()
+        if (!silent && isDefaultTdt) {
+            ioExecutor.execute {
+                val guide = runCatching { PlusEpgEngine.load(context) }.getOrNull()
+                if (guide != null) {
+                    mainHandler.post {
+                        if (destroyed) return@post
+                        epgGuide = guide
+                        activeChannel?.let { updatePlayerOverlayTitle(it, ready = exoPlayer?.playbackState == Player.STATE_READY) }
+                        adapter.notifyDataSetChanged()
+                    }
                 }
             }
         }
+    }
+
+    /** Guarda la lista de canales en disco (cacheDir) para reusarla sin red. */
+    private fun saveCacheToDisk(channels: List<TvChannel>, source: String) {
+        val file = File(context.cacheDir, if (source == TDTCHANNELS_TV_JSON) CACHE_FILE_TDT else CACHE_FILE_M3U)
+        runCatching {
+            val arr = JSONArray()
+            for (ch in channels) {
+                val o = JSONObject()
+                o.put("name", ch.name)
+                o.put("category", ch.category)
+                o.put("logo", ch.logo)
+                o.put("urls", JSONArray(ch.urls))
+                arr.put(o)
+            }
+            val meta = JSONObject().apply {
+                put("ts", System.currentTimeMillis())
+                put("source", source)
+                put("channels", arr)
+            }
+            FileWriter(file).use { it.write(meta.toString()) }
+        }
+    }
+
+    /** Carga la lista cacheada de disco si existe y no ha expirado. */
+    private fun loadCacheFromDisk(source: String): Pair<List<TvChannel>, Long>? {
+        val file = File(context.cacheDir, if (source == TDTCHANNELS_TV_JSON) CACHE_FILE_TDT else CACHE_FILE_M3U)
+        if (!file.isFile) return null
+        return runCatching {
+            val meta = JSONObject(FileReader(file).readText())
+            val ts = meta.getLong("ts")
+            if (System.currentTimeMillis() - ts >= TV_CACHE_AGE_MS) return@runCatching null
+            val arr = meta.getJSONArray("channels")
+            val out = ArrayList<TvChannel>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim().ifEmpty { "Canal" }
+                val category = o.optString("category", "TV").trim().ifEmpty { "TV" }
+                val logo = o.optString("logo", "").trim()
+                val urls = mutableListOf<String>()
+                val ua = o.optJSONArray("urls")
+                if (ua != null) {
+                    for (j in 0 until ua.length()) {
+                        val u = ua.optString(j, "").trim()
+                        if (u.isNotEmpty()) urls.add(u)
+                    }
+                }
+                if (urls.isNotEmpty()) out.add(TvChannel(name, category, logo, urls))
+            }
+            Pair(out, ts)
+        }.getOrNull()
     }
 
     private fun loadCustomChannelsStreaming(url: String, localFile: java.io.File? = null): M3uParseResult {
@@ -858,7 +987,7 @@ class PlusTvView(
         } else {
             com.headqlink.unit.bridgehost.UnitHttpBridge.streamLines(
                 urlStr = url,
-                timeoutMs = 15_000,
+                timeoutMs = TV_REQUEST_TIMEOUT_MS,
                 maxBytes = MAX_M3U_BYTES,
                 onLine = onLine,
             )
@@ -1080,7 +1209,16 @@ class PlusTvView(
         val fullUrl = "$apiUrl?username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}&action=get_live_streams"
 
         ioExecutor.execute {
-            val raw = runCatching { com.headqlink.unit.bridgehost.UnitHttpBridge.get(fullUrl, timeoutMs = 15_000) }.getOrNull()
+            val res = runCatching {
+                com.headqlink.unit.bridgehost.UnitHttpBridge.request(
+                    urlStr = fullUrl,
+                    method = "GET",
+                    timeoutMs = TV_REQUEST_TIMEOUT_MS,
+                    userAgent = XTREAM_USER_AGENT,
+                )
+            }.getOrNull()
+            val raw = res?.body
+            val httpCode = res?.status
             val channels: List<TvChannel> = if (raw != null) parseXtreamCodesLive(raw) else emptyList()
             mainHandler.post {
                 if (destroyed) return@post
@@ -1090,8 +1228,16 @@ class PlusTvView(
                     rebuildCategoryPills()
                     applyFilter("ALL")
                 } else {
-                    statusTv.text = context.getString(R.string.qy_tv_xtream_failed)
-                    Toast.makeText(context, context.getString(R.string.qy_tv_xtream_failed), Toast.LENGTH_LONG).show()
+                    val errMsg = when {
+                        httpCode == 401 || httpCode == 403 -> context.getString(R.string.qy_tv_xtream_bad_creds)
+                        httpCode == 404 -> context.getString(R.string.qy_tv_xtream_not_found)
+                        httpCode != null && httpCode >= 500 -> context.getString(R.string.qy_tv_xtream_server_error)
+                        httpCode != null -> context.getString(R.string.qy_tv_xtream_http_error, httpCode)
+                        else -> context.getString(R.string.qy_tv_xtream_timeout)
+                    }
+                    statusTv.text = errMsg
+                    Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                    com.andrerinas.openheadunit.utils.AppLog.w("[QU-Tv] Xtream failed: http=$httpCode channels=0")
                 }
             }
         }
@@ -1237,6 +1383,11 @@ class PlusTvView(
         const val TDTCHANNELS_TV_JSON = "https://www.tdtchannels.com/lists/tv.json"
         const val MAX_M3U_CHANNELS = 10000
         const val MAX_M3U_BYTES = 64L * 1024L * 1024L
+        const val TV_REQUEST_TIMEOUT_MS = 35_000
+        const val XTREAM_USER_AGENT = "IPTVSmartersPro/1.0"
+        const val TV_CACHE_AGE_MS = 6L * 60 * 60 * 1000
+        const val CACHE_FILE_TDT = "qu_tv_tdt_cache.json"
+        const val CACHE_FILE_M3U = "qu_tv_m3u_cache.json"
 
         private val NON_PLAYABLE_FORMATS = setOf(
             "web", "html", "webpage", "youtube", "twitch", "iframe", "embed", "dailymotion",

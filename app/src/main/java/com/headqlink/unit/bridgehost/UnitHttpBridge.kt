@@ -23,7 +23,7 @@ import java.util.zip.GZIPInputStream
  */
 object UnitHttpBridge {
 
-    private const val DEFAULT_USER_AGENT = "QonectaUnitPlus/0.7 (Leapmotor C10)"
+    private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 QonectaUnitPlus/0.7"
     private const val MAX_BODY_BYTES = 12L * 1024L * 1024L
 
     data class Response(
@@ -60,6 +60,7 @@ object UnitHttpBridge {
         urlStr: String,
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = 9_000,
+        userAgent: String = DEFAULT_USER_AGENT,
     ): String? = request(
         urlStr = urlStr,
         method = "GET",
@@ -67,6 +68,7 @@ object UnitHttpBridge {
         contentType = null,
         headers = headers,
         timeoutMs = timeoutMs,
+        userAgent = userAgent,
     )?.body
 
     fun request(
@@ -76,14 +78,16 @@ object UnitHttpBridge {
         contentType: String? = null,
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = 9_000,
+        userAgent: String = DEFAULT_USER_AGENT,
     ): Response? {
         val startedMs = android.os.SystemClock.elapsedRealtime()
         var via = "none"
-        val res = requestRouted(urlStr, method, body, contentType, headers, timeoutMs) { via = it }
+        val res = requestRouted(urlStr, method, body, contentType, headers, timeoutMs, userAgent) { via = it }
         // Host only: the query string carries the driver's coordinates and destinations.
         val host = runCatching { URL(urlStr).host }.getOrDefault("?")
+        val codeStr = if (res != null) "ok ${res.status} ${res.body.length}B" else "FAILED"
         AppLog.i(
-            "[QU-Http] $method $host via=$via ${if (res != null) "ok ${res.body.length}B" else "FAILED"} " +
+            "[QU-Http] $method $host via=$via $codeStr " +
                 "in ${android.os.SystemClock.elapsedRealtime() - startedMs} ms",
         )
         return res
@@ -96,6 +100,7 @@ object UnitHttpBridge {
         contentType: String?,
         headers: Map<String, String>,
         timeoutMs: Int,
+        userAgent: String,
         onVia: (String) -> Unit,
     ): Response? {
         val tailnet = isTailnetUrl(urlStr)
@@ -117,7 +122,7 @@ object UnitHttpBridge {
 
         // Intento directo (por la pasarela del móvil si está activa)
         onVia(if (gatewayUp) "phone-gateway" else "direct")
-        directRequest(urlStr, method, body, contentType, headers, timeoutMs)?.let { return it }
+        directRequest(urlStr, method, body, contentType, headers, timeoutMs, userAgent)?.let { return it }
 
         // Respaldo automático por Companion si falló el intento directo
         if (proxyReady) {
@@ -145,13 +150,15 @@ object UnitHttpBridge {
         contentType: String?,
         headers: Map<String, String>,
         timeoutMs: Int,
+        userAgent: String = DEFAULT_USER_AGENT,
     ): Response? {
+        val uaHeaders = if (headers.containsKey("User-Agent")) headers else headers + ("User-Agent" to userAgent)
         val res = CompanionBridgeHost.httpFetch(
             url = urlStr,
             method = method,
             body = body,
             contentType = contentType,
-            headers = headers,
+            headers = uaHeaders,
             timeoutMs = timeoutMs.coerceIn(4_000, 25_000),
         ) ?: return null
         if (res.status !in 200..299 || res.body.isEmpty()) return null
@@ -165,6 +172,7 @@ object UnitHttpBridge {
         contentType: String?,
         headers: Map<String, String>,
         timeoutMs: Int,
+        userAgent: String = DEFAULT_USER_AGENT,
     ): Response? {
         var conn: HttpURLConnection? = null
         return try {
@@ -173,7 +181,7 @@ object UnitHttpBridge {
                 instanceFollowRedirects = true
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
-                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "application/json, text/plain, */*")
                 setRequestProperty("Accept-Encoding", "gzip")
                 if (!contentType.isNullOrBlank()) setRequestProperty("Content-Type", contentType)

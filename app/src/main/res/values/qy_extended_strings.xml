@@ -62,6 +62,12 @@
     <string name="qy_tv_xtream_missing">Faltan datos de Xtream Codes</string>
     <string name="qy_tv_loading_xtream">Cargando Xtream Codes…</string>
     <string name="qy_tv_xtream_failed">No se pudieron cargar canales Xtream Codes</string>
+    <string name="qy_tv_xtream_bad_creds">Credenciales inválidas para Xtream Codes</string>
+    <string name="qy_tv_xtream_not_found">Panel Xtream no encontrado</string>
+    <string name="qy_tv_xtream_server_error">Error del servidor Xtream Codes</string>
+    <string name="qy_tv_xtream_http_error">Error HTTP %1$d en Xtream Codes</string>
+    <string name="qy_tv_xtream_timeout">Timeout o sin conexión a Xtream Codes</string>
+    <string name="qu_plus_tv_custom_title">Mi lista de canales TV</string>
     <string name="qy_g2048_status">⚡ 2048 EV · Points: %1$s · Best: %2$s · Swipe in any direction</string>
     <string name="qy_mem_start">🧠 C10 memory · Find the 8 EV pairs · Moves: 0</string>
     <string name="qy_mem_done">🏆 Done in %1$s moves!</string>
@@ -212,6 +218,7 @@
     <string name="qy_usb_keep_wifi">📡 Keep using Wi-Fi</string>
     <string name="qy_cp_split_areas_title">🍎 Larger CarPlay in split screen</string>
     <string name="qy_cp_split_areas_desc">CarPlay fits the half of the screen instead of looking small. Applies the next time the iPhone connects. If anything goes wrong, turn it off.</string>
+    <string name="qu_plus_carplay_scan_qr">📱 Escanea con el iPhone para abrir en Maps</string>
     <string name="qy_car_photo_c10_title">📷 Photo of my car instead of the 3D C10</string>
     <string name="qy_car_photo_c10_desc">Shows the official Leapmotor picture of your car (its colour, via Companion). B05, B10 and other models always get the photo.</string>
     <string-array name="qu_ext_tyre_tags">

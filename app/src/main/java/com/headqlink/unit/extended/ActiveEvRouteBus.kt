@@ -179,10 +179,10 @@ object ActiveEvRouteBus {
                         totalPoly += seg
                         if (i <= bestIdx) prefixPoly += seg
                     }
-                    if (totalPoly > 0.1) (prefixPoly / totalPoly).coerceIn(0.0, 0.99)
-                    else (bestIdx.toDouble() / (plan.points.size - 1).toDouble()).coerceIn(0.0, 0.99)
+                    if (totalPoly > 0.1) prefixPoly / totalPoly
+                    else bestIdx.toDouble() / (plan.points.size - 1).toDouble()
                 } else {
-                    (bestIdx.toDouble() / (plan.points.size - 1).toDouble()).coerceIn(0.0, 0.99)
+                    bestIdx.toDouble() / (plan.points.size - 1).toDouble()
                 }
             }
         }
