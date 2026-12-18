@@ -3270,7 +3270,7 @@ class CarRouteTabView(
         }
 
         val box = LinearLayout(context).apply {
-            orientation = VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(px(22), px(20), px(22), px(18))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -3285,7 +3285,7 @@ class CarRouteTabView(
             typeface = com.headqlink.unit.look.QFonts.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
         }
-        box.addView(titleTv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(10) })
+        box.addView(titleTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(10) })
 
         val qrImg = ImageView(context)
         box.addView(qrImg, LinearLayout.LayoutParams(px(260), px(260)).apply {
@@ -3301,10 +3301,10 @@ class CarRouteTabView(
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
         }
-        box.addView(subTv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(12) })
+        box.addView(subTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(12) })
 
         var dlgRef: AlertDialog? = null
-        val btnRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val switchBtn = pillButton("👻 QR Waze", accent = false) {}
         fun refreshQr() {
             val urlStr = buildUrl(useWaze)
@@ -3327,12 +3327,12 @@ class CarRouteTabView(
             useWaze = !useWaze
             refreshQr()
         }
-        btnRow.addView(switchBtn, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
+        btnRow.addView(switchBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(8) })
         btnRow.addView(
             pillButton(context.getString(android.R.string.ok), accent = true) { dlgRef?.dismiss() },
-            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        box.addView(btnRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        box.addView(btnRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         refreshQr()
 
         val dlg = AlertDialog.Builder(context).setView(box).create()
