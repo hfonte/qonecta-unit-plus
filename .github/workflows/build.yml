@@ -45,10 +45,13 @@ jobs:
           if ! ./gradlew :app:assembleGithubCoche --stacktrace 2>&1 | tee /tmp/gradle_build.log; then
             python3 - <<'PY'
           lines = open("/tmp/gradle_build.log", errors="replace").read().splitlines()
-          errs = [l for l in lines if l.startswith("e: ") or "FAILURE:" in l or "Execution failed" in l or "* What went wrong:" in l or l.startswith("> ")]
-          chosen = errs[:15] if errs else lines[-25:]
-          for chunk_start in range(0, len(chosen), 5):
-              msg = "\n".join(chosen[chunk_start:chunk_start+5])
+          errs = [l for l in lines if l.startswith("e: ") or "FAILURE:" in l or "Execution failed" in l or "* What went wrong:" in l or (l.startswith("> ") and not l.startswith("> Task "))]
+          if not errs:
+              errs = lines[-25:]
+          else:
+              errs = errs[:15] + ["--- TAIL ---"] + lines[-15:]
+          for chunk_start in range(0, len(errs), 8):
+              msg = "\n".join(errs[chunk_start:chunk_start+8])
               print("::error::" + msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           PY
             exit 1
