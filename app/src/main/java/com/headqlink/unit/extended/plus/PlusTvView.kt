@@ -776,8 +776,10 @@ class PlusTvView(
         val cacheKey = if (isDefaultTdt) TDTCHANNELS_TV_JSON else customUrl
         statusTv.text = context.getString(R.string.qu_plus_loading)
 
+        val doForce = forceReload
+        forceReload = false
         // Caché en disco: usa la copia guardada si no se pidió recarga forzada y aún está vigente.
-        if (!forceReload && cachedChannels != null && cachedSource == cacheKey &&
+        if (!doForce && cachedChannels != null && cachedSource == cacheKey &&
             System.currentTimeMillis() - cachedChannelsTs < TV_CACHE_AGE_MS) {
             val list = cachedChannels!!
             allChannels = list
@@ -787,11 +789,10 @@ class PlusTvView(
             applyFilter("ALL")
             // Refresca silenciosamente en segundo plano sin sobrescribir la UI aún.
             ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = false, silent = true) }
-            forceReload = false
             return
         }
         // Intenta caché en disco si no hay en memoria.
-        if (!forceReload) {
+        if (!doForce) {
             loadCacheFromDisk(cacheKey)?.let { (list, ts) ->
                 allChannels = list
                 cachedChannels = list
@@ -806,13 +807,11 @@ class PlusTvView(
                 }
                 // Refresca silenciosamente en segundo plano.
                 ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = false, silent = true) }
-                forceReload = false
                 return
             }
         }
 
-        ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = forceReload, silent = false) }
-        forceReload = false
+        ioExecutor.execute { loadChannelsFromNetwork(cacheKey, isDefaultTdt, defaultCountry, customUrl, forceReload = doForce, silent = false) }
     }
 
     /** Descarga la lista de canales desde la red (o archivo local) y, si tiene éxito, guarda en caché. */
@@ -955,31 +954,34 @@ class PlusTvView(
         val file = File(context.cacheDir, if (source == TDTCHANNELS_TV_JSON) CACHE_FILE_TDT else CACHE_FILE_M3U)
         if (!file.isFile) return null
         return runCatching {
-            val meta = JSONObject(FileReader(file).readText())
+            val meta = JSONObject(file.readText())
             val ts = meta.getLong("ts")
-            if (System.currentTimeMillis() - ts >= TV_CACHE_AGE_MS) return@runCatching null
-            val arr = meta.getJSONArray("channels")
-            val out = ArrayList<TvChannel>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("name", "").trim().ifEmpty { "Canal" }
-                val category = o.optString("category", "TV").trim().ifEmpty { "TV" }
-                val logo = o.optString("logo", "").trim()
-                val kind = runCatching { TvKind.valueOf(o.optString("kind", "LIVE")) }.getOrDefault(TvKind.LIVE)
-                val seriesId = o.optString("seriesId", "").trim()
-                val urls = mutableListOf<String>()
-                val ua = o.optJSONArray("urls")
-                if (ua != null) {
-                    for (j in 0 until ua.length()) {
-                        val u = ua.optString(j, "").trim()
-                        if (u.isNotEmpty()) urls.add(u)
+            if (System.currentTimeMillis() - ts >= TV_CACHE_AGE_MS) {
+                null
+            } else {
+                val arr = meta.getJSONArray("channels")
+                val out = ArrayList<TvChannel>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name", "").trim().ifEmpty { "Canal" }
+                    val category = o.optString("category", "TV").trim().ifEmpty { "TV" }
+                    val logo = o.optString("logo", "").trim()
+                    val kind = runCatching { TvKind.valueOf(o.optString("kind", "LIVE")) }.getOrDefault(TvKind.LIVE)
+                    val seriesId = o.optString("seriesId", "").trim()
+                    val urls = mutableListOf<String>()
+                    val ua = o.optJSONArray("urls")
+                    if (ua != null) {
+                        for (j in 0 until ua.length()) {
+                            val u = ua.optString(j, "").trim()
+                            if (u.isNotEmpty()) urls.add(u)
+                        }
+                    }
+                    if (urls.isNotEmpty() || (kind == TvKind.SERIES && seriesId.isNotEmpty())) {
+                        out.add(TvChannel(name, category, logo, urls, kind, seriesId))
                     }
                 }
-                if (urls.isNotEmpty() || (kind == TvKind.SERIES && seriesId.isNotEmpty())) {
-                    out.add(TvChannel(name, category, logo, urls, kind, seriesId))
-                }
+                Pair(out.toList(), ts)
             }
-            Pair(out, ts)
         }.getOrNull()
     }
 
@@ -1362,8 +1364,10 @@ class PlusTvView(
         parseXtreamJsonArray(liveBody)?.let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("name", "").trim().ifEmpty { continue }
-                val streamId = o.optString("stream_id", "").trim().ifEmpty { continue }
+                val name = o.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val streamId = o.optString("stream_id", "").trim()
+                if (streamId.isEmpty()) continue
                 val catId = o.optString("category_id", "").trim()
                 val cat = liveCats[catId] ?: if (catId.isNotEmpty()) "Cat $catId" else "TV"
                 val icon = o.optString("stream_icon", "").trim()
@@ -1383,8 +1387,10 @@ class PlusTvView(
         parseXtreamJsonArray(vodBody)?.let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("name", "").trim().ifEmpty { continue }
-                val streamId = o.optString("stream_id", "").trim().ifEmpty { continue }
+                val name = o.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val streamId = o.optString("stream_id", "").trim()
+                if (streamId.isEmpty()) continue
                 val ext = o.optString("container_extension", "mp4").trim().ifEmpty { "mp4" }
                 val catId = o.optString("category_id", "").trim()
                 val cat = vodCats[catId] ?: "Filmes"
@@ -1402,8 +1408,10 @@ class PlusTvView(
         parseXtreamJsonArray(seriesBody)?.let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("name", "").trim().ifEmpty { continue }
-                val sid = o.optString("series_id", "").trim().ifEmpty { continue }
+                val name = o.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val sid = o.optString("series_id", "").trim()
+                if (sid.isEmpty()) continue
                 val catId = o.optString("category_id", "").trim()
                 val cat = seriesCats[catId] ?: "Séries"
                 val icon = o.optString("cover", "").trim()
@@ -1452,14 +1460,15 @@ class PlusTvView(
                     val epsObj = root.optJSONObject("episodes")
                     if (epsObj != null) {
                         val seasonKeys = ArrayList<String>()
-                        val it = epsObj.keys()
-                        while (it.hasNext()) seasonKeys.add(it.next())
+                        val iter = epsObj.keys()
+                        while (iter.hasNext()) seasonKeys.add(iter.next())
                         seasonKeys.sortBy { it.toIntOrNull() ?: 999 }
                         for (sk in seasonKeys) {
                             val arr = epsObj.optJSONArray(sk) ?: continue
                             for (i in 0 until arr.length()) {
                                 val ep = arr.optJSONObject(i) ?: continue
-                                val id = ep.optString("id", "").trim().ifEmpty { continue }
+                                val id = ep.optString("id", "").trim()
+                                if (id.isEmpty()) continue
                                 val epNum = ep.optString("episode_num", "${i + 1}").trim()
                                 val title = ep.optString("title", "Episódio $epNum").trim()
                                 val ext = ep.optString("container_extension", "mp4").trim().ifEmpty { "mp4" }

@@ -117,7 +117,7 @@ object UnitHttpBridge {
         val gatewayUp = PhoneInternetRoute.isActive
         if (!gatewayUp && (preferPhone || !directLikely || tailnet) && proxyReady) {
             onVia("companion")
-            proxyViaCompanion(urlStr, method, body, contentType, headers, timeoutMs)?.let { return it }
+            proxyViaCompanion(urlStr, method, body, contentType, headers, timeoutMs, userAgent)?.let { return it }
         }
 
         // Intento directo (por la pasarela del móvil si está activa)
@@ -127,7 +127,7 @@ object UnitHttpBridge {
         // Respaldo automático por Companion si falló el intento directo
         if (proxyReady) {
             onVia("direct>companion")
-            proxyViaCompanion(urlStr, method, body, contentType, headers, timeoutMs)?.let { return it }
+            proxyViaCompanion(urlStr, method, body, contentType, headers, timeoutMs, userAgent)?.let { return it }
         }
         return null
     }

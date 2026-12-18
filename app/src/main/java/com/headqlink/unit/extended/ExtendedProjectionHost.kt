@@ -1236,7 +1236,9 @@ class ExtendedProjectionHost(
         }
         box.addView(subTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(12) })
 
-        lateinit var switchBtn: TextView
+        var dlgRef: AlertDialog? = null
+        val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val switchBtn = pillBtn("👻 QR Waze", accent = false) {}
         fun refreshQr() {
             val urlStr = buildUrl(useWaze)
             titleTv.text = if (useWaze) "👻 QR Waze (iPhone)" else context.getString(R.string.qu_plus_carplay_scan_qr)
@@ -1250,10 +1252,7 @@ class ExtendedProjectionHost(
             }
             switchBtn.text = if (useWaze) "🗺️ Ver QR Google Maps (${via.size + 1} pts)" else "👻 Ver QR Waze"
         }
-
-        var dlgRef: AlertDialog? = null
-        val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        switchBtn = pillBtn("👻 QR Waze", accent = false) {
+        switchBtn.setOnClickListener {
             useWaze = !useWaze
             refreshQr()
         }

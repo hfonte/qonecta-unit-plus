@@ -3303,7 +3303,9 @@ class CarRouteTabView(
         }
         box.addView(subTv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(12) })
 
-        lateinit var switchBtn: TextView
+        var dlgRef: AlertDialog? = null
+        val btnRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val switchBtn = pillButton("👻 QR Waze", accent = false) {}
         fun refreshQr() {
             val urlStr = buildUrl(useWaze)
             titleTv.text = if (useWaze) {
@@ -3321,10 +3323,7 @@ class CarRouteTabView(
             }
             switchBtn.text = if (useWaze) "🗺️ QR Google Maps (${via.size + 1} pts)" else "👻 QR Waze"
         }
-
-        var dlgRef: AlertDialog? = null
-        val btnRow = LinearLayout(context).apply { orientation = HORIZONTAL }
-        switchBtn = pillButton("👻 QR Waze", accent = false) {
+        switchBtn.setOnClickListener {
             useWaze = !useWaze
             refreshQr()
         }
